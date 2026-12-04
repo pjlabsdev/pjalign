@@ -47,6 +47,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_COMPLETE=0` | read filter with genome-unique 31-mers only |
 | `PJALIGN_CHAIN_RATIO=x` | targeted mode: align chains of at least x times the best chain score (default 0.5; 0 = all) |
 | `PJALIGN_MAX_OCC=n` | targeted mode: k-mers with more than n hits in the panel give no anchors (default 50; 0.1.0: 5000) |
+| `PJALIGN_OCC_RETRY=n` | targeted mode: a pair with a mate of MAPQ >= 20 and n or more differences is aligned again without the anchor limit (default 3; 0 = off) |
 | `PJALIGN_DECOY_KMERS=n` | targeted mode: a 1 kb window becomes a decoy with at least n paralog k-mers (default 20; 0.1.0: 30); new cache |
 | `PJALIGN_DECOY_COPIES=n` | targeted mode: k-mers with 2 to n copies in the genome count as paralog k-mers (default 20) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |

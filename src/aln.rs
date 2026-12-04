@@ -267,7 +267,7 @@ impl Index {
             let stride = self.opts.stride.max(1);
             let mut look = |v: u64, i: usize| {
                 if let Some(&(st, n)) = self.map.get(&v) {
-                    if (n as usize) <= self.opts.max_occ {
+                    if (n as usize) <= self.opts.max_occ.max(OCC_OVERRIDE.get()) {
                         hl[si].push((i as u32, st, n));
                     }
                 }
@@ -997,6 +997,10 @@ fn align_chain(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Op
     best
 }
 
+thread_local! {
+    /// raises the k-mer hit limit max_occ for the calls of this thread (0: the limit of the index)
+    pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 static SINGLE_DIAG_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DIAG", "BRCA12_DIAG").is_ok_and(|v| v == "0"));
 
 fn align_chain1(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Option<Hit> {

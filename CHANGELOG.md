@@ -29,6 +29,10 @@
   1,245,491, not aligned 4,333 -> 3,328, confidently wrong 5 -> 5, from elsewhere with MAPQ >= 20
   24 -> 22. Decoys alone (20 / 15 / 10 k-mers) cost 304 / 635 / 1,178 s; the limit alone lets
   9 more reads from elsewhere in. BRCA1/2 set (45,326 reads): unchanged.
+- A pair with a confident mate (MAPQ >= 20) that has 3 or more differences is aligned again with
+  all anchors (`PJALIGN_OCC_RETRY`, 0 = off): the anchor limit can hide the true copy of a read from
+  a paralog. Same set: 83 s -> 105 s, confidently wrong 5 -> 2 (minimap2 22), from elsewhere with
+  MAPQ >= 20 22 -> 9 (minimap2 0), correct with MAPQ >= 20 1,245,491 -> 1,245,461.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

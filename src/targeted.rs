@@ -380,6 +380,7 @@ static PAIR_UNIQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate:
 static MAPQ2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ2", "").map_or(true, |v| v != "0"));
 static COMPLETE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_COMPLETE", "").map_or(true, |v| v != "0"));
 static CHAIN_RATIO: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_CHAIN_RATIO", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
+static OCC_RETRY_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
 static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "0"));
 
 /// alignments of a read pair with the own aligner (from hla-wgs): the best proper pair on one target
@@ -665,6 +666,17 @@ impl Panel {
             return vec![];
         }
                 let (mut h1, mut h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
+                // the anchor limit (PJALIGN_MAX_OCC) can hide the true copy of a read from a paralog:
+                // a confident mate with OCC_RETRY_NM or more differences is aligned again with all anchors.
+                // Whole-genome set: 3 (default) 83 -> 105 s, confidently wrong 5 -> 2, from elsewhere with
+                // MAPQ >= 20 22 -> 9, correct with MAPQ >= 20 -30; 4: 94 s, 3, 12; 2: 157 s, 3, 8. 0 = off.
+                if *OCC_RETRY_NM > 0 && self.idx.opts.max_occ < 5000
+                    && h1.iter().chain(h2.iter()).any(|z| !z.supp && z.mapq >= 20 && z.nm >= *OCC_RETRY_NM)
+                {
+                    aln::OCC_OVERRIDE.set(5000);
+                    (h1, h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
+                    aln::OCC_OVERRIDE.set(0);
+                }
                 // a read without genome-unique 31-mers of its own could come from a copy outside the
                 // targets (segmental duplication, repeat): mapping quality 0, as BWA gives it on the
                 // whole genome
