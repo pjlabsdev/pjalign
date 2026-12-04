@@ -36,6 +36,15 @@
   Only pairs where the limit dropped a k-mer are aligned again, and with a limit of 150
   (`PJALIGN_OCC_RETRY_MAX`): 105 s -> 70 s, confidently wrong 2, from elsewhere 9, correct with
   MAPQ >= 20 1,245,471. With 5000 the output is the same byte for byte as without the gate.
+- Targeted mode looks reads up with minimizers (window 11 of 21-mers, as minimap2 -x sr) instead of
+  every 21-mer (`PJALIGN_WIN`, 0 = all; `PJALIGN_FULL` = share of the read a chain must cover before
+  every 21-mer is tried again, default 0). Whole-genome set, same run of the cloud machine:
+  82 s -> 54 s, correct with MAPQ >= 20 1,245,471 -> 1,246,615 (minimap2 1,247,363), confidently
+  wrong 2 -> 1, from elsewhere with MAPQ >= 20 9 -> 8, not aligned 3,328 -> 3,340. With
+  `PJALIGN_FULL=0.8`: 65 s, 1,246,566, 1, 9, 3,328. BRCA1/2 set: correct with MAPQ >= 20
+  45,314 -> 45,320 of 45,326.
+- Chaining computes the gap log from a table, and targeted mode chains without the shape memo
+  (same output byte for byte, a few percent less CPU).
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
