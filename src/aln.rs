@@ -269,6 +269,8 @@ impl Index {
                 if let Some(&(st, n)) = self.map.get(&v) {
                     if (n as usize) <= self.opts.max_occ.max(OCC_OVERRIDE.get()) {
                         hl[si].push((i as u32, st, n));
+                    } else if (n as usize) <= 5000 {
+                        OCC_DROPPED.set(true);
                     }
                 }
             };
@@ -1000,6 +1002,8 @@ fn align_chain(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Op
 thread_local! {
     /// raises the k-mer hit limit max_occ for the calls of this thread (0: the limit of the index)
     pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
+    pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 static SINGLE_DIAG_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DIAG", "BRCA12_DIAG").is_ok_and(|v| v == "0"));
 

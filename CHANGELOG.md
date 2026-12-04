@@ -33,6 +33,9 @@
   all anchors (`PJALIGN_OCC_RETRY`, 0 = off): the anchor limit can hide the true copy of a read from
   a paralog. Same set: 83 s -> 105 s, confidently wrong 5 -> 2 (minimap2 22), from elsewhere with
   MAPQ >= 20 22 -> 9 (minimap2 0), correct with MAPQ >= 20 1,245,491 -> 1,245,461.
+  Only pairs where the limit dropped a k-mer are aligned again, and with a limit of 150
+  (`PJALIGN_OCC_RETRY_MAX`): 105 s -> 70 s, confidently wrong 2, from elsewhere 9, correct with
+  MAPQ >= 20 1,245,471. With 5000 the output is the same byte for byte as without the gate.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

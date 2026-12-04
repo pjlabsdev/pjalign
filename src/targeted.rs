@@ -381,6 +381,10 @@ static MAPQ2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::swi
 static COMPLETE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_COMPLETE", "").map_or(true, |v| v != "0"));
 static CHAIN_RATIO: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_CHAIN_RATIO", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 static OCC_RETRY_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
+/// pairs aligned again without the anchor limit (statistics)
+pub static OCC_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OCC_RETRY_ALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY_ALL", "").is_ok_and(|v| v == "1"));
+static OCC_RETRY_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY_MAX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(150));
 static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "0"));
 
 /// alignments of a read pair with the own aligner (from hla-wgs): the best proper pair on one target
@@ -665,15 +669,19 @@ impl Panel {
         if x.name != y.name {
             return vec![];
         }
+                aln::OCC_DROPPED.set(false);
                 let (mut h1, mut h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
                 // the anchor limit (PJALIGN_MAX_OCC) can hide the true copy of a read from a paralog:
                 // a confident mate with OCC_RETRY_NM or more differences is aligned again with all anchors.
                 // Whole-genome set: 3 (default) 83 -> 105 s, confidently wrong 5 -> 2, from elsewhere with
                 // MAPQ >= 20 22 -> 9, correct with MAPQ >= 20 -30; 4: 94 s, 3, 12; 2: 157 s, 3, 8. 0 = off.
-                if *OCC_RETRY_NM > 0 && self.idx.opts.max_occ < 5000
+                // Only when the limit dropped a k-mer (else nothing was hidden), and with a limit of
+                // PJALIGN_OCC_RETRY_MAX (150) instead of 5000: 105 s -> 70 s, same errors, +10 correct.
+                if *OCC_RETRY_NM > 0 && self.idx.opts.max_occ < 5000 && (aln::OCC_DROPPED.get() || *OCC_RETRY_ALL)
                     && h1.iter().chain(h2.iter()).any(|z| !z.supp && z.mapq >= 20 && z.nm >= *OCC_RETRY_NM)
                 {
-                    aln::OCC_OVERRIDE.set(5000);
+                    OCC_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    aln::OCC_OVERRIDE.set(*OCC_RETRY_MAX);
                     (h1, h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
                     aln::OCC_OVERRIDE.set(0);
                 }
