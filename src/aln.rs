@@ -431,7 +431,7 @@ impl Index {
                     continue;
                 }
                 let gain = dq.min(dr).min(self.opts.k as i64) as f32;
-                let cost = if dd == 0 { 0.0 } else { 0.01 * k * dd as f32 + 0.5 * (dd as f32).log2() };
+                let cost = if dd == 0 { 0.0 } else { 0.01 * k * dd as f32 + HALF_LOG2.get(dd as usize).copied().unwrap_or_else(|| 0.5 * (dd as f32).log2()) };
                 let s = f[j] + gain - cost;
                 if s > f[i] {
                     f[i] = s;
@@ -1005,6 +1005,8 @@ thread_local! {
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+/// 0.5 * log2(d) for the gap cost of chaining (the same values, without the log in the inner loop)
+static HALF_LOG2: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=5000).map(|d| 0.5 * (d as f32).log2()).collect());
 static SINGLE_DIAG_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DIAG", "BRCA12_DIAG").is_ok_and(|v| v == "0"));
 
 fn align_chain1(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Option<Hit> {
