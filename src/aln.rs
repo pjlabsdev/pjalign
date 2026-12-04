@@ -41,6 +41,8 @@ pub struct Opts {
     pub min_score: i32,
     /// at most this many chains per group of sequences (gene: name before '*'); 0 = no limit
     pub per_group: usize,
+    /// chain equal anchor shapes once (alleles of one gene); off where shapes rarely repeat
+    pub memo: bool,
     /// k-mers that occur more often than this within one sequence give no anchors on it (repeats)
     pub max_occ_seq: usize,
     /// how many earlier anchors chaining looks at
@@ -56,20 +58,20 @@ pub struct Opts {
 
 impl Opts {
     pub fn sr() -> Opts {
-        Opts { k: 21, sc: Score { a: 2, b: 8, q: 12, e: 2, q2: 24, e2: 1, zdrop: 100, end_bonus: 10, bw: 32 }, max_occ: 5000, max_gap: 100, chain_bw: 100, min_chain: 25.0, max_align: 20, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 50, lookback: 50, stride: 1, win: 0, full: 0.0 }
+        Opts { k: 21, sc: Score { a: 2, b: 8, q: 12, e: 2, q2: 24, e2: 1, zdrop: 100, end_bonus: 10, bw: 32 }, max_occ: 5000, max_gap: 100, chain_bw: 100, min_chain: 25.0, max_align: 20, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 50, lookback: 50, stride: 1, win: 0, full: 0.0, memo: true }
     }
     /// short reads against a single sequence: shorter seeds find reads of new alleles with dense differences
     pub fn sr_single() -> Opts {
         Opts { k: 15, max_occ: 50, ..Opts::sr() }
     }
     pub fn asm10() -> Opts {
-        Opts { k: 19, sc: Score { a: 1, b: 9, q: 16, e: 2, q2: 41, e2: 1, zdrop: 200, end_bonus: 0, bw: 500 }, max_occ: 50, max_gap: 10000, chain_bw: 2000, min_chain: 40.0, max_align: 5, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 1, lookback: 200, stride: 1, win: 0, full: 0.0 }
+        Opts { k: 19, sc: Score { a: 1, b: 9, q: 16, e: 2, q2: 41, e2: 1, zdrop: 200, end_bonus: 0, bw: 500 }, max_occ: 50, max_gap: 10000, chain_bw: 2000, min_chain: 40.0, max_align: 5, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 1, lookback: 200, stride: 1, win: 0, full: 0.0, memo: true }
     }
     pub fn asm5() -> Opts {
         Opts { sc: Score { a: 1, b: 19, q: 39, e: 3, q2: 81, e2: 1, zdrop: 200, end_bonus: 0, bw: 500 }, ..Opts::asm10() }
     }
     pub fn hifi() -> Opts {
-        Opts { k: 19, sc: Score { a: 1, b: 4, q: 6, e: 2, q2: 26, e2: 1, zdrop: 400, end_bonus: 0, bw: 100 }, max_occ: 5000, max_gap: 5000, chain_bw: 5000, min_chain: 40.0, max_align: 50, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 2, lookback: 200, stride: 4, win: 0, full: 0.0 }
+        Opts { k: 19, sc: Score { a: 1, b: 4, q: 6, e: 2, q2: 26, e2: 1, zdrop: 400, end_bonus: 0, bw: 100 }, max_occ: 5000, max_gap: 5000, chain_bw: 5000, min_chain: 40.0, max_align: 50, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 2, lookback: 200, stride: 4, win: 0, full: 0.0, memo: true }
     }
 }
 
@@ -379,6 +381,12 @@ impl Index {
                 v.sort_unstable();
                 let r0 = v[0].0;
                 let g: Vec<(u32, u32)> = v.iter().map(|x| (x.1, x.0 - r0)).collect();
+                if !self.opts.memo || *NO_MEMO {
+                    for (sc, c) in self.chain(&g) {
+                        out.push((sc, s as usize, si == 0, c.into_iter().map(|(a, b)| (a, b + r0)).collect()));
+                    }
+                    continue;
+                }
                 let id = match memo.get(&g) {
                     Some(&id) => id,
                     None => {
@@ -1007,6 +1015,7 @@ thread_local! {
 }
 /// 0.5 * log2(d) for the gap cost of chaining (the same values, without the log in the inner loop)
 static HALF_LOG2: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=5000).map(|d| 0.5 * (d as f32).log2()).collect());
+static NO_MEMO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_NOMEMO", "").is_ok_and(|v| v == "1"));
 static SINGLE_DIAG_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DIAG", "BRCA12_DIAG").is_ok_and(|v| v == "0"));
 
 fn align_chain1(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Option<Hit> {

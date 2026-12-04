@@ -606,7 +606,9 @@ impl Panel {
         // Whole GRCh38, MHC + KIR + LPA + BRCA1/2, 10.9 million simulated pairs: 266 -> 148 s at 4
         // threads; confidently wrong 3 -> 5 and reads from elsewhere with MAPQ >= 20 29 -> 31 of
         // 1,254,426 (within the spread of single reads), placed correctly 1,250,067 -> 1,250,066.
-        let mut opts = aln::Opts { chain_ratio: *CHAIN_RATIO, ..aln::Opts::sr() };
+        // equal anchor shapes are rare on long targets and decoys: chaining them once saves less than the
+        // shape keys cost (1 million pairs of the whole-genome set 41.0 -> 37.8 s, same output)
+        let mut opts = aln::Opts { chain_ratio: *CHAIN_RATIO, memo: false, ..aln::Opts::sr() };
         // k-mers with more than PJALIGN_MAX_OCC hits in the panel give no anchors (0.1.0: 5000).
         // Same set as above: 50 with decoys from 20 k-mers takes 87 s instead of 304 s (145 s with
         // the 0.1.0 decoys); with the 0.1.0 decoys alone 50 lets 9 more reads from elsewhere in.
