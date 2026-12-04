@@ -1,0 +1,34 @@
+[package]
+name = "pjalign"
+version = "0.1.0"
+edition = "2024"
+description = "Own short-read aligner in Rust: k-mer anchors, chaining, affine alignment, mate rescue and minimap2-style MAPQ; targeted alignment of whole-genome read pairs and panel alignment (from hla-wgs and brca12-wgs)"
+license = "MIT"
+repository = "https://github.com/pjlabsdev/pjalign"
+readme = "README.md"
+keywords = ["bioinformatics", "alignment", "genomics", "sequencing"]
+categories = ["science"]
+
+[lib]
+name = "pjalign"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pjalign"
+path = "src/main.rs"
+
+[[bin]]
+name = "pjalign-validate"
+path = "src/bin/pjalign-validate.rs"
+
+[dependencies]
+flate2 = "1.1.11"
+ahash = "0.8.12"
+rayon = "1.12.0"
+noodles = { version = "0.119", features = ["bam", "sam", "bgzf", "core", "fasta", "csi"] }
+
+[profile.release]
+opt-level = 3
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"

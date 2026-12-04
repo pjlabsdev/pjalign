@@ -1,0 +1,681 @@
+//! Targeted alignment of whole-genome read pairs (from brca12-wgs src/fastq.rs, main 81a3375).
+//!
+//! 1. Targets: the regions to align to (caller's intervals, merged per chromosome).
+//! 2. One pass over the reference gives the genome-unique 31-mers and the decoys. Genome-unique
+//!    31-mers: every 31-mer of the targets that occurs exactly once in the whole reference (both
+//!    strands). Reads of repeats from elsewhere (Alu, L1) do not share such a k-mer and are not pulled
+//!    in, which replaces the mapping quality a whole-genome alignment would give. Decoys: loci
+//!    elsewhere that share many low-copy (2-20 copies) 31-mers with the targets (pseudogenes, segmental
+//!    duplications); they join the alignment panel, and reads that fit a decoy best are dropped, as a
+//!    whole-genome aligner would place them there. Both are cached next to the reference.
+//! 3. A pair is kept when one of its reads has at least two of these k-mers; kept pairs are aligned
+//!    with the own aligner (`crate::aln`: k-mer anchors, chaining, affine alignment; paired with mate
+//!    rescue) to the targets and placed on the reference. A read without two genome-unique 31-mers of
+//!    its own, or whose mate does not align to the targets, gets mapping quality 0.
+//!
+//! Panel mode (`Panel::from_panel`): a small FASTA (alleles of a gene family) is the whole reference;
+//! there is no read filter and no decoy, each read pair is aligned as it comes.
+use crate::aln;
+use crate::fastq::Fq;
+use crate::sam::{Rec, pair_records};
+use ahash::{AHashMap, AHashSet};
+use rayon::prelude::*;
+use std::io::{self, BufRead, BufReader};
+
+const K: usize = 31;
+
+pub struct Target {
+    pub name: String,
+    pub chrom: String,
+    pub start: u64, // 0-based
+    pub seq: Vec<u8>,
+}
+
+fn enc(c: u8) -> Option<u64> {
+    match c {
+        b'A' | b'a' => Some(0),
+        b'C' | b'c' => Some(1),
+        b'G' | b'g' => Some(2),
+        b'T' | b't' => Some(3),
+        _ => None,
+    }
+}
+
+/// canonical 31-mers of a sequence (k-mers with N skipped)
+fn kmers(s: &[u8], mut f: impl FnMut(u64)) {
+    let mask = (1u64 << (2 * K)) - 1;
+    let shift = 2 * (K - 1);
+    let (mut fw, mut rv, mut valid) = (0u64, 0u64, 0usize);
+    for &c in s {
+        match enc(c) {
+            Some(x) => {
+                fw = ((fw << 2) | x) & mask;
+                rv = (rv >> 2) | ((3 - x) << shift);
+                valid += 1;
+                if valid >= K {
+                    f(fw.min(rv));
+                }
+            }
+            None => valid = 0,
+        }
+    }
+}
+
+fn read_fasta_region(fa: &mut noodles::fasta::io::IndexedReader<noodles::fasta::io::BufReader<std::fs::File>>, chrom: &str, s: u64, e: u64) -> io::Result<Vec<u8>> {
+    let region: noodles::core::Region = format!("{chrom}:{}-{e}", s + 1).parse().map_err(io::Error::other)?;
+    Ok(fa.query(&region)?.sequence().as_ref().iter().map(|b| b.to_ascii_uppercase()).collect())
+}
+
+/// canonical 31-mers with their start offset
+fn kmers_at(s: &[u8], mut f: impl FnMut(usize, u64)) {
+    let mask = (1u64 << (2 * K)) - 1;
+    let shift = 2 * (K - 1);
+    let (mut fw, mut rv, mut valid) = (0u64, 0u64, 0usize);
+    for (i, &c) in s.iter().enumerate() {
+        match enc(c) {
+            Some(x) => {
+                fw = ((fw << 2) | x) & mask;
+                rv = (rv >> 2) | ((3 - x) << shift);
+                valid += 1;
+                if valid >= K {
+                    f(i + 1 - K, fw.min(rv));
+                }
+            }
+            None => valid = 0,
+        }
+    }
+}
+
+/// k-mers seen in at most this many places count as paralog (not repeat) k-mers for the decoys
+const DECOY_MAX_COPIES: u32 = 20;
+/// a 1 kb window outside the targets with at least this many paralog k-mers becomes a decoy
+const DECOY_MIN_KMERS: u32 = 30;
+
+pub struct Scan {
+    pub unique: AHashSet<u64>,
+    /// loci elsewhere in the genome that share many low-copy 31-mers with the targets
+    /// (pseudogenes, segmental duplications): chrom, start, end (0-based)
+    pub decoys: Vec<(String, u64, u64)>,
+}
+
+/// One pass over the whole reference: the target 31-mers that occur once (the read filter), and
+/// the paralogous loci of the targets (decoys). Cached next to the reference (REF.<cache_suffix>).
+pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -> io::Result<Scan> {
+    let mut target: AHashMap<u64, u32> = AHashMap::new();
+    for t in targets {
+        kmers(&t.seq, |k| {
+            target.entry(k).or_insert(0);
+        });
+    }
+    // cache: a checksum of the target k-mers identifies the target set
+    let sig: u64 = target.keys().fold(0u64, |a, k| a.wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15))) ^ 0x2;
+    let cache = format!("{reference}.{cache_suffix}");
+    if let Ok(bytes) = std::fs::read(&cache) {
+        let u = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        if bytes.len() >= 24 && u(0) == sig {
+            let n = u(8) as usize;
+            let mut unique = AHashSet::with_capacity(n);
+            for i in 0..n {
+                unique.insert(u(16 + 8 * i));
+            }
+            let mut at = 16 + 8 * n;
+            let nd = u(at) as usize;
+            at += 8;
+            let mut decoys = vec![];
+            for _ in 0..nd {
+                let len = u(at) as usize;
+                let name = String::from_utf8_lossy(&bytes[at + 8..at + 8 + len]).into_owned();
+                at += 8 + len;
+                decoys.push((name, u(at), u(at + 8)));
+                at += 16;
+            }
+            eprintln!("pjalign: unique k-mers and decoys from {cache}");
+            return Ok(Scan { unique, decoys });
+        }
+    }
+    eprintln!("pjalign: scanning the whole reference for the target 31-mers (once; cached in {cache})");
+    let mut inside: AHashMap<String, Vec<(u64, u64)>> = AHashMap::new();
+    for t in targets {
+        inside.entry(t.chrom.clone()).or_default().push((t.start, t.start + t.seq.len() as u64));
+    }
+    // per k-mer: occurrences, and up to DECOY_MAX_COPIES + 1 positions outside the targets
+    let mut pos: AHashMap<u64, Vec<(u32, u64)>> = AHashMap::new();
+    let mut names: Vec<String> = vec![];
+    let file = BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?);
+    let mut contig: Vec<u8> = vec![];
+    let flush = |name: &str, contig: &mut Vec<u8>, names: &mut Vec<String>, target: &mut AHashMap<u64, u32>, pos: &mut AHashMap<u64, Vec<(u32, u64)>>| {
+        if contig.is_empty() {
+            return;
+        }
+        let cid = names.len() as u32;
+        names.push(name.to_string());
+        let ins = inside.get(name).cloned().unwrap_or_default();
+        let chunk = 4_000_000usize;
+        let parts: Vec<(AHashMap<u64, u32>, AHashMap<u64, Vec<(u32, u64)>>)> = (0..contig.len().div_ceil(chunk))
+            .into_par_iter()
+            .map(|i| {
+                let s = i * chunk;
+                let e = ((i + 1) * chunk + K - 1).min(contig.len());
+                let (mut cnt, mut ps): (AHashMap<u64, u32>, AHashMap<u64, Vec<(u32, u64)>>) = (AHashMap::new(), AHashMap::new());
+                kmers_at(&contig[s..e], |o, k| {
+                    if target.contains_key(&k) {
+                        *cnt.entry(k).or_insert(0) += 1;
+                        let p = (s + o) as u64;
+                        if !ins.iter().any(|&(a, b)| p >= a && p < b) {
+                            let v = ps.entry(k).or_default();
+                            if v.len() <= DECOY_MAX_COPIES as usize {
+                                v.push((cid, p));
+                            }
+                        }
+                    }
+                });
+                (cnt, ps)
+            })
+            .collect();
+        for (cnt, ps) in parts {
+            for (k, n) in cnt {
+                *target.get_mut(&k).unwrap() += n;
+            }
+            for (k, v) in ps {
+                let e = pos.entry(k).or_default();
+                for x in v {
+                    if e.len() <= DECOY_MAX_COPIES as usize {
+                        e.push(x);
+                    }
+                }
+            }
+        }
+        contig.clear();
+    };
+    let mut name = String::new();
+    for line in file.lines() {
+        let line = line?;
+        if let Some(h) = line.strip_prefix('>') {
+            flush(&name, &mut contig, &mut names, &mut target, &mut pos);
+            name = h.split_whitespace().next().unwrap_or("").to_string();
+        } else {
+            contig.extend(line.trim_end().as_bytes());
+        }
+    }
+    flush(&name, &mut contig, &mut names, &mut target, &mut pos);
+    // decoys: 1 kb windows with many low-copy (2..=20) target k-mers, merged and padded by 1 kb
+    let mut win: AHashMap<(u32, u64), u32> = AHashMap::new();
+    for (k, v) in &pos {
+        let n = target[k];
+        if (2..=DECOY_MAX_COPIES).contains(&n) {
+            for &(c, p) in v {
+                *win.entry((c, p / 1000)).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut hot: Vec<(u32, u64)> = win.into_iter().filter(|&(_, n)| n >= DECOY_MIN_KMERS).map(|(w, _)| w).collect();
+    hot.sort();
+    let mut decoys: Vec<(String, u64, u64)> = vec![];
+    for (c, w) in hot {
+        let (s, e) = ((w * 1000).saturating_sub(1000), (w + 1) * 1000 + 1000);
+        let name = &names[c as usize];
+        match decoys.last_mut() {
+            Some(d) if &d.0 == name && s <= d.2 => d.2 = d.2.max(e),
+            _ => decoys.push((name.clone(), s, e)),
+        }
+    }
+    let unique: AHashSet<u64> = target.into_iter().filter(|&(_, n)| n == 1).map(|(k, _)| k).collect();
+    let mut out = Vec::with_capacity(32 + 8 * unique.len());
+    out.extend(sig.to_le_bytes());
+    out.extend((unique.len() as u64).to_le_bytes());
+    for k in &unique {
+        out.extend(k.to_le_bytes());
+    }
+    out.extend((decoys.len() as u64).to_le_bytes());
+    for (n, s, e) in &decoys {
+        out.extend((n.len() as u64).to_le_bytes());
+        out.extend(n.as_bytes());
+        out.extend(s.to_le_bytes());
+        out.extend(e.to_le_bytes());
+    }
+    if std::fs::write(&cache, out).is_err() {
+        eprintln!("pjalign: could not write the k-mer cache {cache} (continuing)");
+    }
+    Ok(Scan { unique, decoys })
+}
+
+/// one mate's alignment placed on the reference
+pub struct Hit {
+    pub tid: usize,
+    pub pos: u64,
+    pub end: u64,
+    pub rev: bool,
+    pub mapq: u8,
+    pub cigar: Vec<(u32, char)>,
+    pub supp: bool,
+    pub nm: i32,
+}
+
+/// One mate's alignment as a record: soft clips, M/I/D CIGAR, position on the chromosome
+pub fn to_hit(h: &aln::Hit, qlen: usize, targets: &[Target], tids: &AHashMap<String, usize>, mapq: u8, supp: bool) -> Hit {
+    let t = &targets[h.seq];
+    let lead = if h.fwd { h.q_st } else { qlen - h.q_en };
+    let mut cigar: Vec<(u32, char)> = vec![];
+    let mut push = |n: u32, c: char| {
+        if n == 0 {
+            return;
+        }
+        match cigar.last_mut() {
+            Some(x) if x.1 == c => x.0 += n,
+            _ => cigar.push((n, c)),
+        }
+    };
+    push(lead as u32, 'S');
+    for &(op, l) in &h.ops {
+        push(l, match op { b'=' | b'X' => 'M', b'I' => 'I', _ => 'D' });
+    }
+    push((qlen - lead - (h.q_en - h.q_st)) as u32, 'S');
+    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32 }
+}
+
+/// mapping quality in the manner of minimap2 (sr): the best score against the best competing score on
+/// the same part of the read, scaled down by the alignment's identity and, as minimap2 does through its
+/// anchor count, for reads with few exact 21-mers (copies of a diverged repeat or paralog that is not
+/// in the panel; minimap2 samples one minimizer per ~6 k-mers, hence the 1/6)
+pub fn mapq_of(s1: i32, s2: i32, h: &aln::Hit) -> u8 {
+    if s1 <= 0 {
+        return 0;
+    }
+    if *OLD_MAPQ {
+        if s2 <= 0 {
+            return 60;
+        }
+        let x = 40.0 * (1.0 - s2 as f64 / s1 as f64) * (h.mlen as f64 / 10.0).min(1.0) * (s1 as f64).ln();
+        return x.clamp(0.0, 60.0).round() as u8;
+    }
+    let cols: u32 = h.ops.iter().map(|&(_, l)| l).sum();
+    let ident = h.mlen as f64 / cols.max(1) as f64;
+    let kmers: u32 = h.ops.iter().filter(|&&(o, _)| o == b'=').map(|&(_, l)| l.saturating_sub(20)).sum();
+    let cnt = kmers as f64 / 6.0;
+    let pen = (0.1 * cnt).min(1.0).min(s1 as f64 / 100.0);
+    let s2 = s2.max(40).min(s1);
+    // competing copies seen by chaining only (not aligned, or below the alignment threshold) count as
+    // in minimap2: best other chain on the same part of the read against this alignment's chain
+    let xc = if h.chain > 0.0 && !*NO_SUBC { (h.sub.max(25.0) / h.chain).min(1.0) as f64 } else { 0.0 };
+    let x = ident * pen * 40.0 * (1.0 - (s2 as f64 / s1 as f64).max(xc)) * (s1 as f64).ln();
+    let q = x.clamp(0.0, 60.0) as u8;
+    if q == 0 && s1 > s2 { 1 } else { q }
+}
+
+static OLD_MAPQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ", "BRCA12_MAPQ").is_ok_and(|v| v == "old"));
+static OLD_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "old"));
+static NO_SUBC: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SUBC", "BRCA12_SUBC").is_ok_and(|v| v == "0"));
+static PARTIAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL", "BRCA12_PARTIAL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
+// a partly aligned mate loses only its own MAPQ, not its partner's: HG001 chr17:43064827 AT>A (true
+// 0/1) lost its deletion read when its 75M76S mate (49.7 % aligned, clipped at a shared breakpoint)
+// counted as unaligned. PJALIGN_PARTIAL_MATE=1 makes the partner MAPQ 0 as well (ffc5492).
+// Default since then: the partner loses its MAPQ too (ffc5492: removes the paralogue clusters HG004
+// chr13:32322545-565 and chr17:43128427-445, HG007 chr17:43159488, HG001 chr17:43103445), except when
+// the partly aligned mate covers at least PARTIAL_KEEP of its bases and the two form a proper pair: the
+// 75M76S mate of chr17:43064827 (49.7 %, proper) keeps its partner; the partly aligned mates in the
+// clusters cover 17-43 % or lie 55 kb away (23S75M53S, 49.7 %, not proper).
+// PJALIGN_PARTIAL_MATE=1: partner always MAPQ 0 (ffc5492); =0: never (c47316a).
+static PARTIAL_MATE: std::sync::LazyLock<Option<bool>> =
+    std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL_MATE", "BRCA12_PARTIAL_MATE").ok().map(|v| v == "1"));
+static PARTIAL_KEEP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL_KEEP", "BRCA12_PARTIAL_KEEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.45));
+static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "0"));
+
+/// alignments of a read pair with the own aligner (from hla-wgs): the best proper pair on one target
+/// earns a bonus as in paired mapping (hla-wgs panel: 33); a mate without a hit next to its partner is
+/// aligned in a window beside it (mate rescue, as in hla-wgs). The primary hit on a decoy means the
+/// read belongs elsewhere in the genome: no record for that mate.
+pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[Target], tids: &AHashMap<String, usize>) -> (Vec<Hit>, Vec<Hit>) {
+    const BONUS: i32 = 33;
+    const RESCUE_MIN: i32 = 40;
+    let mut m = [idx.map(&x.seq), idx.map(&y.seq)];
+    let qs = [&x.seq, &y.seq];
+    // mate rescue next to the partner's best hit
+    for mate in 0..2 {
+        if *NO_RESCUE {
+            break;
+        }
+        let other = 1 - mate;
+        let Some(p) = m[other].first().cloned() else { continue };
+        let near = |h: &aln::Hit| h.seq == p.seq && h.fwd != p.fwd && (h.r_st as i64 - p.r_st as i64).abs() <= 1500;
+        if m[mate].iter().any(near) {
+            continue;
+        }
+        let seq = &idx.seqs[p.seq];
+        let (w0, w1) = (p.r_st.saturating_sub(1000), (p.r_en + 1000).min(seq.len()));
+        let qo: Vec<u8> = if p.fwd { aln::revcomp(qs[mate]) } else { qs[mate].to_ascii_uppercase() };
+        let sub = aln::Index::new(vec![String::new()], vec![seq[w0..w1].to_vec()], aln::Opts::sr_single());
+        // a rescued mate must align as a whole and well: a partial piece of a mate that belongs to
+        // another copy elsewhere would make the pair look aligned and keep the partner's MAPQ up
+        let ql = qo.len();
+        let good = |h: &aln::Hit| if *OLD_RESCUE { h.score >= RESCUE_MIN } else { (h.q_en - h.q_st) * 10 >= ql * 9 && h.score as usize >= ql };
+        if let Some(mut h) = sub.map(&qo).into_iter().find(|h| h.fwd && good(h)) {
+            // back to the read's own orientation
+            h.seq = p.seq;
+            h.r_st += w0;
+            h.r_en += w0;
+            h.fwd = !p.fwd;
+            if p.fwd {
+                let l = qo.len();
+                let (a, b) = (l - h.q_en, l - h.q_st);
+                h.q_st = a;
+                h.q_en = b;
+            }
+            m[mate].push(h);
+            m[mate].sort_by(|a, b| b.score.cmp(&a.score));
+        }
+    }
+    // primary per mate: best single hits, or the best proper pair if it scores higher with the bonus
+    let proper = |a: &aln::Hit, b: &aln::Hit| {
+        a.seq == b.seq && a.fwd != b.fwd && {
+            let (l, r) = if a.r_st <= b.r_st { (a, b) } else { (b, a) };
+            l.fwd && !r.fwd && r.r_en.max(l.r_en) - l.r_st <= 2000
+        }
+    };
+    let top = |k: usize| m[k].first().map_or(0, |h| h.score);
+    let mut pairs: Vec<(i32, usize, usize)> = vec![];
+    for (i, a) in m[0].iter().enumerate().take(20) {
+        for (j, b) in m[1].iter().enumerate().take(20) {
+            if proper(a, b) {
+                pairs.push((a.score + b.score + BONUS, i, j));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.cmp(&a.0));
+    let paired = pairs.first().filter(|p| p.0 >= top(0) + top(1)).copied();
+    let pick = match paired {
+        Some((_, i, j)) => [Some(i), Some(j)],
+        None => [(!m[0].is_empty()).then_some(0), (!m[1].is_empty()).then_some(0)],
+    };
+    // the pair's MAPQ as minimap2 (pe.c): the better mate's MAPQ, limited by how much the best pair
+    // beats the next ones; a mate below it is raised to 0.2 own + 0.8 pair
+    let single = |k: usize, pi: usize| {
+        let p = &m[k][pi];
+        let ov = |a: &aln::Hit, b: &aln::Hit| (a.q_en.min(b.q_en) as i64 - a.q_st.max(b.q_st) as i64).max(0) as usize;
+        let s2 = m[k].iter().enumerate().filter(|(i, h)| *i != pi && ov(h, p) * 2 >= (p.q_en - p.q_st)).map(|(_, h)| h.score).max().unwrap_or(0);
+        mapq_of(p.score, s2, p)
+    };
+    let mut qpe: [Option<u8>; 2] = [None, None];
+    if let Some((ps, i, j)) = paired {
+        if *OLD_MAPQ {
+            let p2 = pairs.iter().skip(1).map(|x| x.0).next().unwrap_or(0);
+            let v = |h: &aln::Hit| mapq_of(ps, p2, h);
+            qpe = [Some(v(&m[0][i])), Some(v(&m[1][j]))];
+        } else {
+            let (q0, q1) = (single(0, i), single(1, j));
+            let mut pe = q0.max(q1) as f64;
+            if pairs.len() > 1 {
+                let n_sub = pairs.iter().filter(|x| x.0 + 2 * 2 >= ps).count().max(1) as f64;
+                let alt = 6.02 * (ps - pairs[1].0) as f64 / 2.0 - 4.343 * n_sub.ln();
+                pe = pe.min(alt);
+            }
+            let lift = |q: u8| {
+                let q = if (q as f64) < pe { (0.2 * q as f64 + 0.8 * pe + 0.499) as u8 } else { q };
+                let floor = if pairs.len() == 1 { 2 } else if ps > pairs[1].0 { 1 } else { 0 };
+                q.max(floor).min(60)
+            };
+            qpe = [Some(lift(q0)), Some(lift(q1))];
+        }
+    }
+    let mut out: [Vec<Hit>; 2] = [vec![], vec![]];
+    for k in 0..2 {
+        let Some(pi) = pick[k] else { continue };
+        let p = &m[k][pi];
+        if p.seq >= n_targets {
+            continue;
+        }
+        let qlen = qs[k].len();
+        let ov = |a: &aln::Hit, b: &aln::Hit| (a.q_en.min(b.q_en) as i64 - a.q_st.max(b.q_st) as i64).max(0) as usize;
+        let s2 = m[k].iter().enumerate().filter(|(i, h)| *i != pi && ov(h, p) * 2 >= (p.q_en - p.q_st)).map(|(_, h)| h.score).max().unwrap_or(0);
+        let mut q = mapq_of(p.score, s2, p);
+        if paired.is_some() {
+            q = qpe[k].unwrap_or(q).max(q);
+        }
+        out[k].push(to_hit(p, qlen, targets, tids, q, false));
+        // supplementary: hits on a part of the read the primary does not cover (split reads)
+        let mut covered = vec![(p.q_st, p.q_en)];
+        for (i, h) in m[k].iter().enumerate() {
+            if i == pi || h.seq >= n_targets {
+                continue;
+            }
+            let len = (h.q_en - h.q_st).max(1);
+            let o = covered.iter().map(|&(a, b)| (h.q_en.min(b) as i64 - h.q_st.max(a) as i64).max(0) as usize).max().unwrap_or(0);
+            if o * 2 >= len || len < 30 {
+                continue;
+            }
+            // a piece that fits as well elsewhere (repeat copy, Alu) is no evidence of a split read
+            let s2 = m[k].iter().enumerate().filter(|(j, g)| *j != i && ov(g, h) * 2 >= len).map(|(_, g)| g.score).max().unwrap_or(0);
+            let sq = mapq_of(h.score, s2, h);
+            if sq < 20 {
+                continue;
+            }
+            covered.push((h.q_st, h.q_en));
+            out[k].push(to_hit(h, qlen, targets, tids, q.min(sq), true));
+        }
+    }
+    let [a, b] = out;
+    (a, b)
+}
+
+
+/// target intervals (0-based, end exclusive; flanks already added by the caller), merged per
+/// chromosome, clipped to the contig lengths and loaded from the indexed reference
+pub fn targets(reference: &str, intervals: &[(String, u64, u64)], lengths: &[(String, u64)]) -> io::Result<Vec<Target>> {
+    let mut iv: Vec<(String, u64, u64)> = intervals.to_vec();
+    iv.sort();
+    let mut merged: Vec<(String, u64, u64)> = vec![];
+    for (c, s, e) in iv {
+        let len = lengths.iter().find(|x| x.0 == c).map(|x| x.1).unwrap_or(e);
+        let e = e.min(len);
+        match merged.last_mut() {
+            Some(m) if m.0 == c && s <= m.2 => m.2 = m.2.max(e),
+            _ => merged.push((c, s, e)),
+        }
+    }
+    let mut fa = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(reference)?;
+    merged
+        .into_iter()
+        .map(|(c, s, e)| Ok(Target { name: format!("{c}:{}-{e}", s + 1), seq: read_fasta_region(&mut fa, &c, s, e)?, chrom: c, start: s }))
+        .collect()
+}
+
+/// contig names and lengths from REF.fai
+pub fn contigs(reference: &str) -> io::Result<Vec<(String, u64)>> {
+    Ok(std::fs::read_to_string(format!("{reference}.fai"))
+        .map_err(|e| io::Error::new(e.kind(), format!("PA-E002 {reference}.fai: {e} (index the reference with `pjalign faidx` or samtools faidx)")))?
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            Some((f.first()?.to_string(), f.get(1)?.parse().ok()?))
+        })
+        .collect())
+}
+
+/// Everything one alignment run needs: the reference's contigs, the targets, the aligner index over
+/// targets and decoys, and the read filter.
+pub struct Panel {
+    pub contigs: Vec<(String, u64)>,
+    pub names: Vec<String>,
+    pub tids: AHashMap<String, usize>,
+    /// targets without their sequence (the index holds it): name, chromosome, start
+    pub targets: Vec<Target>,
+    pub n_targets: usize,
+    pub idx: aln::Index,
+    /// genome-unique 31-mers of the targets; None in panel mode (no read filter)
+    pub unique: Option<AHashSet<u64>>,
+    /// decoy loci: chromosome, start, end (0-based)
+    pub decoys: Vec<(String, u64, u64)>,
+}
+
+impl Panel {
+    /// targeted mode: `intervals` on the reference (0-based, end exclusive, flanks included);
+    /// the scan result is cached as REF.<cache_suffix>
+    pub fn build(reference: &str, intervals: &[(String, u64, u64)], cache_suffix: &str) -> io::Result<Panel> {
+        let t0 = std::time::Instant::now();
+        let contigs = contigs(reference)?;
+        let tids: AHashMap<String, usize> = contigs.iter().enumerate().map(|(i, c)| (c.0.clone(), i)).collect();
+        let names: Vec<String> = contigs.iter().map(|c| c.0.clone()).collect();
+        for (c, _, _) in intervals {
+            if !tids.contains_key(c) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("PA-E005 region on {c}, which the reference does not have")));
+            }
+        }
+        let tg = targets(reference, intervals, &contigs)?;
+        let scan = scan_reference(reference, &tg, cache_suffix)?;
+        // decoys (paralogs elsewhere) join the alignment panel, so that their reads find their own locus
+        let decoy_seqs: Vec<(String, Vec<u8>)> = {
+            let mut fa = noodles::fasta::io::indexed_reader::Builder::default().build_from_path(reference)?;
+            scan.decoys
+                .iter()
+                .map(|(c, s, e)| {
+                    let len = contigs.iter().find(|x| &x.0 == c).map(|x| x.1).unwrap_or(*e);
+                    Ok((format!("decoy|{c}:{}-{}", s + 1, (*e).min(len)), read_fasta_region(&mut fa, c, *s, (*e).min(len))?))
+                })
+                .collect::<io::Result<_>>()?
+        };
+        let decoy_bp: usize = decoy_seqs.iter().map(|d| d.1.len()).sum();
+        eprintln!("pjalign: {} targets, {} unique 31-mers, {} decoy loci ({} kb) ({:.0} s)", tg.len(), scan.unique.len(), decoy_seqs.len(), decoy_bp / 1000, t0.elapsed().as_secs_f64());
+        let n_targets = tg.len();
+        let idx = aln::Index::new(
+            tg.iter().map(|t| t.name.clone()).chain(decoy_seqs.iter().map(|d| d.0.clone())).collect(),
+            tg.iter().map(|t| t.seq.clone()).chain(decoy_seqs.iter().map(|d| d.1.clone())).collect(),
+            aln::Opts::sr(),
+        );
+        let targets = tg.into_iter().map(|t| Target { name: t.name, seq: vec![], chrom: t.chrom, start: t.start }).collect();
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: Some(scan.unique), decoys: scan.decoys })
+    }
+
+    /// panel mode: every sequence of a small FASTA is a target, coordinates are on these sequences
+    pub fn from_panel(fasta: &str) -> io::Result<Panel> {
+        let mut seqs: Vec<(String, Vec<u8>)> = vec![];
+        for line in BufReader::new(std::fs::File::open(fasta).map_err(|e| io::Error::new(e.kind(), format!("PA-E001 {fasta}: {e}")))?).lines() {
+            let line = line?;
+            if let Some(h) = line.strip_prefix('>') {
+                seqs.push((h.split_whitespace().next().unwrap_or("").to_string(), vec![]));
+            } else if let Some(s) = seqs.last_mut() {
+                s.1.extend(line.trim_end().bytes().map(|b| b.to_ascii_uppercase()));
+            }
+        }
+        if seqs.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("PA-E001 {fasta}: no FASTA sequence")));
+        }
+        let contigs: Vec<(String, u64)> = seqs.iter().map(|s| (s.0.clone(), s.1.len() as u64)).collect();
+        let tids: AHashMap<String, usize> = contigs.iter().enumerate().map(|(i, c)| (c.0.clone(), i)).collect();
+        let names: Vec<String> = contigs.iter().map(|c| c.0.clone()).collect();
+        let targets = seqs.iter().map(|s| Target { name: s.0.clone(), seq: vec![], chrom: s.0.clone(), start: 0 }).collect();
+        let n_targets = seqs.len();
+        let idx = aln::Index::new(seqs.iter().map(|s| s.0.clone()).collect(), seqs.into_iter().map(|s| s.1).collect(), aln::Opts::sr());
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, decoys: vec![] })
+    }
+
+    /// does a read carry at least two genome-unique 31-mers of the targets (always true in panel mode)
+    pub fn has_unique(&self, s: &[u8]) -> bool {
+        let Some(uniq) = &self.unique else { return true };
+        let mut n = 0;
+        kmers(s, |k| {
+            if uniq.contains(&k) {
+                n += 1;
+            }
+        });
+        n >= 2
+    }
+
+    /// the records of one read pair (empty when neither mate aligns to a target)
+    pub fn align_pair(&self, x: &Fq, y: &Fq) -> Vec<Rec> {
+        if x.name != y.name {
+            return vec![];
+        }
+                let (mut h1, mut h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
+                // a read without genome-unique 31-mers of its own could come from a copy outside the
+                // targets (segmental duplication, repeat): mapping quality 0, as BWA gives it on the
+                // whole genome
+                // likewise a read whose mate does not align to the targets at all: the pair comes from
+                // another locus (the targets have 2 kb flanks, so mates of gene reads lie inside them)
+                // a mate aligned with less than half of its bases and no second piece elsewhere (the rest
+                // fits nowhere in the panel) counts as unaligned as well: minimap2 leaves such mates
+                // unmapped, and its partner most likely comes from another locus too
+                let partial = |h: &[Hit], q: usize| {
+                    h.len() == 1 && {
+                        let al: u32 = h[0].cigar.iter().filter(|c| c.1 == 'M' || c.1 == 'I').map(|c| c.0).sum();
+                        (al as f64) < *PARTIAL * q as f64
+                    }
+                };
+                let (p1, p2) = (partial(&h1, x.seq.len()), partial(&h2, y.seq.len()));
+                // does a partly aligned mate take its partner's MAPQ? (see PARTIAL_MATE)
+                let frac = |h: &[Hit], q: usize| h.first().map(|z| z.cigar.iter().filter(|c| c.1 == 'M' || c.1 == 'I').map(|c| c.0).sum::<u32>() as f64 / q as f64).unwrap_or(0.0);
+                let proper = match (h1.iter().find(|z| !z.supp), h2.iter().find(|z| !z.supp)) {
+                    (Some(a), Some(b)) => a.tid == b.tid && a.rev != b.rev && {
+                        let (l, r) = if a.pos <= b.pos { (a, b) } else { (b, a) };
+                        !l.rev && r.rev && r.end.max(l.end) - l.pos <= 2000
+                    },
+                    _ => false,
+                };
+                let takes = |p: bool, f: f64| p && PARTIAL_MATE.unwrap_or(!(proper && f >= *PARTIAL_KEEP));
+                let (t1, t2) = (takes(p1, frac(&h1, x.seq.len())), takes(p2, frac(&h2, y.seq.len())));
+                let (u1, u2) = (h1.iter().all(|z| z.supp) || t1, h2.iter().all(|z| z.supp) || t2);
+                for (h, p) in [(&mut h1, p1), (&mut h2, p2)] {
+                    if p {
+                        h.iter_mut().for_each(|z| z.mapq = 0);
+                    }
+                }
+                for (h, r, mate_unaligned) in [(&mut h1, x, u2), (&mut h2, y, u1)] {
+                    if !self.has_unique(&r.seq) || mate_unaligned {
+                        h.iter_mut().for_each(|z| z.mapq = 0);
+                    }
+                }
+        pair_records(x.name.as_bytes(), x, y, &h1, &h2, &self.names)
+    }
+}
+
+/// counts of one alignment run
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub pairs: u64,
+    /// pairs with a genome-unique 31-mer of the targets in at least one mate
+    pub screened: u64,
+    /// pairs with at least one record
+    pub aligned: u64,
+}
+
+/// Align all pairs of R1/R2 (batches read in a thread, screened and aligned in parallel); returns
+/// the records in input order of the pairs, and the counts. `progress` sees the pairs read so far.
+pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u64)) -> io::Result<(Vec<Rec>, Counts)> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<Fq>, Vec<Fq>)>(4);
+    let (p1, p2) = (r1.to_string(), r2.to_string());
+    let reader = std::thread::spawn(move || -> io::Result<u64> {
+        let mut src = crate::fastq::PairedFq::new(&p1, &p2);
+        loop {
+            let (b1, b2) = src.batch(200_000)?;
+            if b1.is_empty() {
+                break;
+            }
+            if tx.send((b1, b2)).is_err() {
+                break;
+            }
+        }
+        Ok(src.pairs())
+    });
+    let mut recs: Vec<Rec> = vec![];
+    let mut c = Counts::default();
+    for (b1, b2) in rx {
+        c.pairs += b1.len() as u64;
+        let got: Vec<Option<Vec<Rec>>> = b1
+            .par_iter()
+            .zip(b2.par_iter())
+            .map(|(x, y)| (self_screen(panel, x, y)).then(|| panel.align_pair(x, y)))
+            .collect();
+        for g in got.into_iter().flatten() {
+            c.screened += 1;
+            if !g.is_empty() {
+                c.aligned += 1;
+                recs.extend(g);
+            }
+        }
+        progress(c.pairs);
+    }
+    reader.join().map_err(|_| io::Error::other("FASTQ reader failed"))??;
+    Ok((recs, c))
+}
+
+fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> bool {
+    panel.has_unique(&x.seq) || panel.has_unique(&y.seq)
+}

@@ -1,0 +1,51 @@
+# Commands
+
+## pjalign map
+
+```
+pjalign map [options] REF.fa R1.fastq.gz R2.fastq.gz
+```
+
+| option | meaning |
+|---|---|
+| `--regions FILE.bed` | targeted mode: align to these regions of REF (BED, 0-based); REF needs a `.fai` |
+| `--flank N` | bases added on both sides of each region (default 2000) |
+| `--panel` | panel mode: REF is a small FASTA of similar sequences; every pair is aligned |
+| `-o OUT.bam` / `-o OUT.sam` | output file; default SAM on standard output; BAM gets `OUT.bam.bai` |
+| `-t N` | threads (default all cores); the output is the same for every N |
+| `--no-markdup` | do not mark duplicates |
+
+FASTQ may be plain or gzip (recognised by content). Read names of R1 and R2 must match; `/1` and
+`/2` are removed. A short I/O error (disconnecting drive) is bridged: both files are reopened after a
+pause and reading continues where it stopped (`PJALIGN_IO_RETRIES`, default 6).
+
+## pjalign index
+
+```
+pjalign index REF.fa --regions FILE.bed [--flank N]
+```
+
+Scans REF once for the genome-unique 31-mers and decoys of the regions and caches them as
+`REF.pjalign-kmers` (the cache knows its regions and is rebuilt when they change).
+
+## pjalign faidx
+
+`pjalign faidx REF.fa` writes `REF.fa.fai`, as samtools faidx does.
+
+## pjalign-validate
+
+See [validation/README.md](../validation/README.md): `simulate`, `count`, `run`, `eval`, `table`, `view`.
+
+## Switches
+
+Each changed behaviour can be switched back; the old names from hla-wgs and brca12-wgs still work.
+
+| switch | effect |
+|---|---|
+| `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |
+| `PJALIGN_SUBC=0` | MAPQ without competing chains |
+| `PJALIGN_RESCUE=0` / `=old` | no mate rescue / rescue without the whole-read condition |
+| `PJALIGN_PARTIAL=x` | a mate aligned with less than x of its bases counts as unaligned (default 0.5) |
+| `PJALIGN_PARTIAL_MATE=0/1`, `PJALIGN_PARTIAL_KEEP=x` | whether such a mate takes its partner's MAPQ |
+| `PJALIGN_DIAG=0` | no single-diagonal alignment in tandem repeats |
+| `PJALIGN_RESCUE_AD`, `PJALIGN_EXT_AD`, `PJALIGN_RESCUE_V`, `PJALIGN_RESCUE_BAND` | alignment kernels (tempo only) |

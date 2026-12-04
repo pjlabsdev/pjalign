@@ -1,0 +1,11 @@
+pjalign 0.1.0 against brca12-wgs main 81a3375 (FASTQ input), same simulated pairs (sim1, seed 1),
+same targets (validation/brca12_targets.bed = brca12_regions.bed +/- 2000 and the exon CNV control
+windows +/- 500), reference chr13 + chr17 of GRCh38_full_analysis_set_plus_decoy_hla:
+
+  brca12-wgs sim1.R1.fq.gz sim1.R2.fq.gz b12/sim1 --reference chr13_17.fa
+  pjalign map --regions validation/brca12_targets.bed --flank 0 chr13_17.fa sim1.R1.fq.gz sim1.R2.fq.gz -o pja_sim1.bam
+  pjalign-validate view b12/sim1.bam   | grep -v '^@PG' > a.sam
+  pjalign-validate view pja_sim1.bam   | grep -v '^@PG' > b.sam
+  cmp a.sam b.sam
+
+records: 47743 + header, identical (md5 1e1211c7f61b576b5afa1b251b614a5d for both)

@@ -1,0 +1,16 @@
+{
+  "title": "pjalign: own short-read aligner in Rust for targeted alignment of whole-genome read pairs and gene-family panels",
+  "upload_type": "software",
+  "description": "<p>Short-read aligner written entirely in Rust (PJ Labs). Exact k-mer anchors, chaining, alignment with two-piece affine gap costs, mate rescue and a minimap2-style mapping quality. Targeted mode aligns whole-genome read pairs to regions of a reference, with a read filter of genome-unique 31-mers and decoys for paralogous loci; panel mode aligns reads to the alleles of a gene family. Used by hla-wgs and brca12-wgs. Validated against minimap2 on simulated reads of known origin with pjalign-validate. Research use only.</p>",
+  "creators": [
+    {
+      "name": "Jungwirth, Peter",
+      "affiliation": "PJ Labs",
+      "orcid": "0009-0001-3351-1179"
+    }
+  ],
+  "license": "mit",
+  "keywords": ["sequence alignment", "short reads", "whole-genome sequencing", "Rust", "minimap2", "targeted alignment"],
+  "access_right": "open",
+  "version": "0.1.0"
+}

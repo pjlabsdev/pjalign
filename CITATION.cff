@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use pjalign, please cite it as below."
+title: "pjalign: own short-read aligner in Rust for targeted alignment of whole-genome read pairs and gene-family panels"
+type: software
+authors:
+  - family-names: Jungwirth
+    given-names: Peter
+    affiliation: PJ Labs
+    orcid: "https://orcid.org/0009-0001-3351-1179"
+repository-code: "https://github.com/pjlabsdev/pjalign"
+license: MIT
+version: 0.1.0
+keywords: [sequence alignment, short reads, whole-genome sequencing, Rust, minimap2]

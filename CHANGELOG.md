@@ -1,0 +1,21 @@
+# Changelog
+
+## Unreleased
+
+## 0.1.0 (not released yet)
+
+First version as a crate of its own. The aligner began in hla-wgs (`src/aln.rs`, where it replaced
+minimap2 for the HLA panel) and was carried on in brca12-wgs (`src/aln.rs`, `src/aln_props.rs` and the
+paired part of `src/fastq.rs`, main 81a3375), where it replaced minimap2 for whole-genome read pairs.
+
+- Library `pjalign` with the modules `aln` (aligner core), `targeted` (targets, genome scan, decoys,
+  read filter, pairing, mate rescue, MAPQ), `sam` (records, duplicate marking, SAM and BAM output)
+  and `fastq` (paired input that survives I/O errors).
+- Command line `pjalign map` (targeted mode with `--regions`, panel mode with `--panel`; SAM or BAM
+  with index), `pjalign index` (genome scan ahead of time), `pjalign faidx`.
+- `pjalign-validate`: read simulator with known origin, evaluation of placement and mapping
+  quality inside the regions, timing (wall, CPU, peak memory), tables for README and paper.
+- Same output as brca12-wgs 81a3375: on 1,339,399 simulated pairs (chr13 + chr17, BRCA1/BRCA2 and
+  the exon CNV control windows) all 47,743 BAM records are identical byte for byte.
+- Switches now carry the prefix `PJALIGN_`; the old names (`HLA_*`, `BRCA12_*`) still work.
+- Error codes `PA-E001` to `PA-E006`, `PA-E099` (see docs/fehlercodes.md).
