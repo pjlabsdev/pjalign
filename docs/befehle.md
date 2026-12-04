@@ -46,6 +46,9 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_MAPQ2=0` | MAPQ with the earlier linear formula instead of the one of minimap2 |
 | `PJALIGN_COMPLETE=0` | read filter with genome-unique 31-mers only |
 | `PJALIGN_CHAIN_RATIO=x` | targeted mode: align chains of at least x times the best chain score (default 0.5; 0 = all) |
+| `PJALIGN_MAX_OCC=n` | targeted mode: k-mers with more than n hits in the panel give no anchors (default 50; 0.1.0: 5000) |
+| `PJALIGN_DECOY_KMERS=n` | targeted mode: a 1 kb window becomes a decoy with at least n paralog k-mers (default 20; 0.1.0: 30); new cache |
+| `PJALIGN_DECOY_COPIES=n` | targeted mode: k-mers with 2 to n copies in the genome count as paralog k-mers (default 20) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |
 | `PJALIGN_SUBC=0` | MAPQ without competing chains |
 | `PJALIGN_RESCUE=0` / `=old` | no mate rescue / rescue without the whole-read condition |

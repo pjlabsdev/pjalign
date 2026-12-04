@@ -87,9 +87,12 @@ fn kmers_at(s: &[u8], mut f: impl FnMut(usize, u64)) {
 }
 
 /// k-mers seen in at most this many places count as paralog (not repeat) k-mers for the decoys
-const DECOY_MAX_COPIES: u32 = 20;
+static DECOY_MAX_COPIES_V: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DECOY_COPIES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 /// a 1 kb window outside the targets with at least this many paralog k-mers becomes a decoy
-const DECOY_MIN_KMERS: u32 = 30;
+/// (0.1.0: 30). Whole GRCh38, MHC + KIR + LPA + BRCA1/2, 10.9 million simulated pairs, with the
+/// anchor limit PJALIGN_MAX_OCC 50: 20 gives 27 Mb of decoys instead of 8, 1,005 fewer missing
+/// reads and 1,205 more correct with MAPQ >= 20, confidently wrong 5 -> 5, from elsewhere 24 -> 22.
+static DECOY_MIN_KMERS_V: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DECOY_KMERS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 
 pub struct Scan {
     pub unique: AHashSet<u64>,
@@ -112,7 +115,7 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
         });
     }
     // cache: a checksum of the target k-mers identifies the target set
-    let sig: u64 = target.keys().fold(0u64, |a, k| a.wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15))) ^ 0x2;
+    let sig: u64 = target.keys().fold(0u64, |a, k| a.wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15))) ^ 0x2 ^ (((*DECOY_MAX_COPIES_V as u64) ^ 20) << 40) ^ (((*DECOY_MIN_KMERS_V as u64) ^ 30) << 52);
     let cache = format!("{reference}.{cache_suffix}");
     if let Ok(bytes) = std::fs::read(&cache) {
         let u = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
@@ -169,7 +172,7 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
                         let p = (s + o) as u64;
                         if !ins.iter().any(|&(a, b)| p >= a && p < b) {
                             let v = ps.entry(k).or_default();
-                            if v.len() <= DECOY_MAX_COPIES as usize {
+                            if v.len() <= *DECOY_MAX_COPIES_V as usize {
                                 v.push((cid, p));
                             }
                         }
@@ -185,7 +188,7 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
             for (k, v) in ps {
                 let e = pos.entry(k).or_default();
                 for x in v {
-                    if e.len() <= DECOY_MAX_COPIES as usize {
+                    if e.len() <= *DECOY_MAX_COPIES_V as usize {
                         e.push(x);
                     }
                 }
@@ -208,13 +211,13 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
     let mut win: AHashMap<(u32, u64), u32> = AHashMap::new();
     for (k, v) in &pos {
         let n = target[k];
-        if (2..=DECOY_MAX_COPIES).contains(&n) {
+        if (2..=*DECOY_MAX_COPIES_V).contains(&n) {
             for &(c, p) in v {
                 *win.entry((c, p / 1000)).or_insert(0) += 1;
             }
         }
     }
-    let mut hot: Vec<(u32, u64)> = win.into_iter().filter(|&(_, n)| n >= DECOY_MIN_KMERS).map(|(w, _)| w).collect();
+    let mut hot: Vec<(u32, u64)> = win.into_iter().filter(|&(_, n)| n >= *DECOY_MIN_KMERS_V).map(|(w, _)| w).collect();
     hot.sort();
     let mut decoys: Vec<(String, u64, u64)> = vec![];
     for (c, w) in hot {
@@ -231,7 +234,7 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
     };
     let complete: AHashSet<u64> = target
         .iter()
-        .filter(|&(k, &n)| (2..=DECOY_MAX_COPIES).contains(&n) && pos.get(k).is_none_or(|v| v.iter().all(|&(c, p)| in_decoy(c, p))))
+        .filter(|&(k, &n)| (2..=*DECOY_MAX_COPIES_V).contains(&n) && pos.get(k).is_none_or(|v| v.iter().all(|&(c, p)| in_decoy(c, p))))
         .map(|(&k, _)| k)
         .collect();
     write_set(&format!("{cache}.complete"), sig, &complete);
@@ -598,7 +601,11 @@ impl Panel {
         // Whole GRCh38, MHC + KIR + LPA + BRCA1/2, 10.9 million simulated pairs: 266 -> 148 s at 4
         // threads; confidently wrong 3 -> 5 and reads from elsewhere with MAPQ >= 20 29 -> 31 of
         // 1,254,426 (within the spread of single reads), placed correctly 1,250,067 -> 1,250,066.
-        let opts = aln::Opts { chain_ratio: *CHAIN_RATIO, ..aln::Opts::sr() };
+        let mut opts = aln::Opts { chain_ratio: *CHAIN_RATIO, ..aln::Opts::sr() };
+        // k-mers with more than PJALIGN_MAX_OCC hits in the panel give no anchors (0.1.0: 5000).
+        // Same set as above: 50 with decoys from 20 k-mers takes 87 s instead of 304 s (145 s with
+        // the 0.1.0 decoys); with the 0.1.0 decoys alone 50 lets 9 more reads from elsewhere in.
+        opts.max_occ = crate::switch("PJALIGN_MAX_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
         let idx = aln::Index::new(
             tg.iter().map(|t| t.name.clone()).chain(decoy_seqs.iter().map(|d| d.0.clone())).collect(),
             tg.iter().map(|t| t.seq.clone()).chain(decoy_seqs.iter().map(|d| d.1.clone())).collect(),

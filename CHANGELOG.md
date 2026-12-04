@@ -22,9 +22,18 @@
 - Tempo, same output byte for byte: R1 and R2 are decompressed in two threads, gzip with the
   pure-Rust zlib-rs (reading 10.9 million pairs 31.5 s -> 16.7 s); chain backtracking takes anchors
   from a heap instead of sorting all of them (157 s -> 142 s).
+- Targeted mode: k-mers with more than 50 hits in the panel give no anchors (`PJALIGN_MAX_OCC`,
+  0.1.0: 5000), and decoys need 20 instead of 30 paralog k-mers per kb (`PJALIGN_DECOY_KMERS`; 27 Mb
+  of decoys instead of 8). Whole-genome set as above, 4 threads, unresolvable reads now also from
+  elsewhere (13,763): 145 s -> 83 s (minimap2 533 s); correct with MAPQ >= 20 1,244,286 ->
+  1,245,491, not aligned 4,333 -> 3,328, confidently wrong 5 -> 5, from elsewhere with MAPQ >= 20
+  24 -> 22. Decoys alone (20 / 15 / 10 k-mers) cost 304 / 635 / 1,178 s; the limit alone lets
+  9 more reads from elsewhere in. BRCA1/2 set (45,326 reads): unchanged.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
-  the whole-genome set, mostly LPA KIV-2 and MHC duplications).
+  the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
+  placed into the regions on a copy within 2 bases; `eval` counts only excluded reads from inside
+  the regions against `--all`.
 
 ## 0.1.0 (not released yet)
 

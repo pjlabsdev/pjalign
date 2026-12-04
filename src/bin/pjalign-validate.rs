@@ -302,7 +302,8 @@ fn eval(v: &[String]) {
             }
         }
     }
-    let all = all.saturating_sub(exclude.len() as u64);
+    let excl_in = exclude.iter().filter(|k| truth(&k.0).is_some_and(|(tc, tp)| inside(&tc, tp[k.1 as usize]))).count();
+    let all = all.saturating_sub(excl_in as u64);
     if all > tin.n {
         tin.missing = all - tin.n;
         tin.n = all;
@@ -424,7 +425,9 @@ fn resolve(v: &[String]) {
             let mate = if flag & 0x80 != 0 { 1 } else { 0 };
             let t = tp[mate as usize];
             let pos: i64 = f[3].parse().unwrap_or(0) - leading_clip(f[5]);
-            if inside(&tc, t) && !(f[2] == tc && (pos - t).abs() <= TOL) {
+            // a read from inside placed elsewhere, or (FOREIGN) a read from elsewhere placed inside:
+            // both are unresolvable when the two places carry the same 150 bases within 2 differences
+            if (inside(&tc, t) || inside(f[2], pos)) && !(f[2] == tc && (pos - t).abs() <= TOL) {
                 cand.entry((f[0].to_string(), mate)).or_default().push((f[2].to_string(), pos));
             }
         }
