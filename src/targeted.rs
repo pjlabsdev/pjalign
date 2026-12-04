@@ -93,6 +93,10 @@ const DECOY_MIN_KMERS: u32 = 30;
 
 pub struct Scan {
     pub unique: AHashSet<u64>,
+    /// target 31-mers with 2 to 20 copies in the genome, all of them inside the targets or the
+    /// decoys: a read made of them can be judged by the alignment, since every place it could come
+    /// from is in the panel
+    pub complete: AHashSet<u64>,
     /// loci elsewhere in the genome that share many low-copy 31-mers with the targets
     /// (pseudogenes, segmental duplications): chrom, start, end (0-based)
     pub decoys: Vec<(String, u64, u64)>,
@@ -129,8 +133,10 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
                 decoys.push((name, u(at), u(at + 8)));
                 at += 16;
             }
-            eprintln!("pjalign: unique k-mers and decoys from {cache}");
-            return Ok(Scan { unique, decoys });
+            if let Some(complete) = read_set(&format!("{cache}.complete"), sig) {
+                eprintln!("pjalign: unique k-mers and decoys from {cache}");
+                return Ok(Scan { unique, complete, decoys });
+            }
         }
     }
     eprintln!("pjalign: scanning the whole reference for the target 31-mers (once; cached in {cache})");
@@ -219,6 +225,16 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
             _ => decoys.push((name.clone(), s, e)),
         }
     }
+    let in_decoy = |c: u32, p: u64| {
+        let name = &names[c as usize];
+        decoys.iter().any(|d| &d.0 == name && p >= d.1 && p + K as u64 <= d.2)
+    };
+    let complete: AHashSet<u64> = target
+        .iter()
+        .filter(|&(k, &n)| (2..=DECOY_MAX_COPIES).contains(&n) && pos.get(k).is_none_or(|v| v.iter().all(|&(c, p)| in_decoy(c, p))))
+        .map(|(&k, _)| k)
+        .collect();
+    write_set(&format!("{cache}.complete"), sig, &complete);
     let unique: AHashSet<u64> = target.into_iter().filter(|&(_, n)| n == 1).map(|(k, _)| k).collect();
     let mut out = Vec::with_capacity(32 + 8 * unique.len());
     out.extend(sig.to_le_bytes());
@@ -236,7 +252,31 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
     if std::fs::write(&cache, out).is_err() {
         eprintln!("pjalign: could not write the k-mer cache {cache} (continuing)");
     }
-    Ok(Scan { unique, decoys })
+    Ok(Scan { unique, complete, decoys })
+}
+
+/// a set of k-mers next to the scan cache, valid for the target set `sig`
+fn read_set(path: &str, sig: u64) -> Option<AHashSet<u64>> {
+    let bytes = std::fs::read(path).ok()?;
+    let u = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+    if bytes.len() < 16 || u(0) != sig || bytes.len() != 16 + 8 * u(8) as usize {
+        return None;
+    }
+    Some((0..u(8) as usize).map(|i| u(16 + 8 * i)).collect())
+}
+
+fn write_set(path: &str, sig: u64, set: &AHashSet<u64>) {
+    let mut v: Vec<u64> = set.iter().copied().collect();
+    v.sort_unstable();
+    let mut out = Vec::with_capacity(16 + 8 * v.len());
+    out.extend(sig.to_le_bytes());
+    out.extend((v.len() as u64).to_le_bytes());
+    for k in v {
+        out.extend(k.to_le_bytes());
+    }
+    if std::fs::write(path, out).is_err() {
+        eprintln!("pjalign: could not write {path} (continuing)");
+    }
 }
 
 /// one mate's alignment placed on the reference
@@ -293,6 +333,21 @@ pub fn mapq_of(s1: i32, s2: i32, h: &aln::Hit) -> u8 {
     let kmers: u32 = h.ops.iter().filter(|&&(o, _)| o == b'=').map(|&(_, l)| l.saturating_sub(20)).sum();
     let cnt = kmers as f64 / 6.0;
     let pen = (0.1 * cnt).min(1.0).min(s1 as f64 / 100.0);
+    // minimap2 mm_set_mapq as it is: the second-best alignment score and the competing chain enter
+    // as a product, squared, and the log runs over the score in matches (dp_max / a). The linear
+    // max() below gave MAPQ 17-19 to pairs that minimap2 places with 60 (BRCA1 intron duplication,
+    // 36.9 kb apart: 290 vs 256 with 4 more mismatches). PJALIGN_MAPQ2=0: the earlier formula.
+    // Only for alignments that look like a read of this locus (at most 4 % mismatching columns): a
+    // read with many differences may come from a copy the panel does not hold (a diverged Alu on
+    // another chromosome: nm 10 in BRCA1, minimap2 places it at its origin), and there the cautious
+    // earlier formula stays.
+    if *MAPQ2 && h.chain > 0.0 && !*NO_SUBC && ident >= 0.96 {
+        let subc = (h.sub.max(25.0) / h.chain) as f64;
+        let x = if s2 > 0 { (s2 as f64 / s1 as f64) * subc } else { subc };
+        let q = if s2 > 0 { ident * pen * 40.0 * (1.0 - x * x) * (s1 as f64 / 2.0).ln() } else { pen * 40.0 * (1.0 - x) * (s1 as f64).ln() };
+        let q = q.clamp(0.0, 60.0) as u8;
+        return if q == 0 && s1 > s2 { 1 } else { q };
+    }
     let s2 = s2.max(40).min(s1);
     // competing copies seen by chaining only (not aligned, or below the alignment threshold) count as
     // in minimap2: best other chain on the same part of the read against this alignment's chain
@@ -319,6 +374,8 @@ static PARTIAL_MATE: std::sync::LazyLock<Option<bool>> =
     std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL_MATE", "BRCA12_PARTIAL_MATE").ok().map(|v| v == "1"));
 static PARTIAL_KEEP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL_KEEP", "BRCA12_PARTIAL_KEEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.45));
 static PAIR_UNIQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIRUNIQ", "").map_or(true, |v| v != "0"));
+static MAPQ2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ2", "").map_or(true, |v| v != "0"));
+static COMPLETE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_COMPLETE", "").map_or(true, |v| v != "0"));
 static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "0"));
 
 /// alignments of a read pair with the own aligner (from hla-wgs): the best proper pair on one target
@@ -542,7 +599,16 @@ impl Panel {
             aln::Opts::sr(),
         );
         let targets = tg.into_iter().map(|t| Target { name: t.name, seq: vec![], chrom: t.chrom, start: t.start }).collect();
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: Some(scan.unique), decoys: scan.decoys })
+        eprintln!("pjalign: {} panel-complete 31-mers (copies only in targets and decoys)", scan.complete.len());
+        // the read filter: genome-unique 31-mers, and with PJALIGN_COMPLETE (default) also the
+        // 31-mers whose every copy lies in the panel. BRCA2, simulated: pairs inside a repeat whose
+        // other copies are decoys (best decoy 8 mismatches away) were never aligned; minimap2 placed
+        // them with MAPQ 56-60. PJALIGN_COMPLETE=0: genome-unique only (0.1.0).
+        let mut screen = scan.unique;
+        if *COMPLETE {
+            screen.extend(scan.complete);
+        }
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: Some(screen), decoys: scan.decoys })
     }
 
     /// panel mode: every sequence of a small FASTA is a target, coordinates are on these sequences

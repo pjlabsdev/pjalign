@@ -7,6 +7,14 @@
   minimap2 decides through the pair. Simulated chr13 + chr17, BRCA1/2 (45,326 reads): correct with
   MAPQ >= 20 99.312 % -> 99.881 % (306 -> 48 below 20), wrong with MAPQ >= 20 0 -> 0, reads from
   elsewhere in the genes with MAPQ >= 20 0 -> 0. `PJALIGN_PAIRUNIQ=0` gives the old output byte for byte.
+- MAPQ formula of minimap2 as it is (second-best score and competing chain as a product, squared,
+  log of the score in matches), only for alignments with at least 96 % identity; below that the
+  cautious earlier formula stays, since the read may come from a copy outside the panel. Same set:
+  correct with MAPQ >= 20 99.881 % -> 99.974 %, confidently wrong 0 -> 0, reads from elsewhere in
+  the genes with MAPQ >= 20 0 -> 0 (2 without the identity limit). `PJALIGN_MAPQ2=0`: as before.
+- Read filter also with panel-complete 31-mers (2 to 20 copies in the genome, all inside targets or
+  decoys): such reads can be judged by the alignment. Not aligned 6 -> 4 of 45,326.
+  `PJALIGN_COMPLETE=0`: genome-unique 31-mers only. The scan writes `REF.pjalign-kmers.complete`.
 
 ## 0.1.0 (not released yet)
 
