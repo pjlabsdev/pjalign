@@ -318,6 +318,7 @@ static PARTIAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::sw
 static PARTIAL_MATE: std::sync::LazyLock<Option<bool>> =
     std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL_MATE", "BRCA12_PARTIAL_MATE").ok().map(|v| v == "1"));
 static PARTIAL_KEEP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PARTIAL_KEEP", "BRCA12_PARTIAL_KEEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.45));
+static PAIR_UNIQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIRUNIQ", "").map_or(true, |v| v != "0"));
 static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "0"));
 
 /// alignments of a read pair with the own aligner (from hla-wgs): the best proper pair on one target
@@ -617,8 +618,14 @@ impl Panel {
                         h.iter_mut().for_each(|z| z.mapq = 0);
                     }
                 }
-                for (h, r, mate_unaligned) in [(&mut h1, x, u2), (&mut h2, y, u1)] {
-                    if !self.has_unique(&r.seq) || mate_unaligned {
+                // a read without genome-unique 31-mers of its own keeps its (pair) MAPQ when it forms a
+                // proper pair with a fully aligned mate that has them: the fragment then comes from the
+                // target, as minimap2 decides through the pair (PJALIGN_PAIRUNIQ=0: always MAPQ 0, 81a3375).
+                // Simulated chr13+chr17, BRCA1/2: 306 correctly placed reads in repeats of the genes had MAPQ 0.
+                let (q1, q2) = (self.has_unique(&x.seq), self.has_unique(&y.seq));
+                for (h, own, mate, mate_partial, mate_unaligned) in [(&mut h1, q1, q2, p2, u2), (&mut h2, q2, q1, p1, u1)] {
+                    let by_pair = *PAIR_UNIQ && proper && mate && !mate_partial;
+                    if (!own && !by_pair) || mate_unaligned {
                         h.iter_mut().for_each(|z| z.mapq = 0);
                     }
                 }

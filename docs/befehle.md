@@ -42,6 +42,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 
 | switch | effect |
 |---|---|
+| `PJALIGN_PAIRUNIQ=0` | a read without genome-unique 31-mers always gets MAPQ 0, even with a unique mate (0.1.0) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |
 | `PJALIGN_SUBC=0` | MAPQ without competing chains |
 | `PJALIGN_RESCUE=0` / `=old` | no mate rescue / rescue without the whole-read condition |

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- MAPQ through the pair: a read without genome-unique 31-mers of its own (inside a repeat of the
+  gene) keeps its pair MAPQ when it forms a proper pair with a fully aligned mate that has them, as
+  minimap2 decides through the pair. Simulated chr13 + chr17, BRCA1/2 (45,326 reads): correct with
+  MAPQ >= 20 99.312 % -> 99.881 % (306 -> 48 below 20), wrong with MAPQ >= 20 0 -> 0, reads from
+  elsewhere in the genes with MAPQ >= 20 0 -> 0. `PJALIGN_PAIRUNIQ=0` gives the old output byte for byte.
+
 ## 0.1.0 (not released yet)
 
 First version as a crate of its own. The aligner began in hla-wgs (`src/aln.rs`, where it replaced
