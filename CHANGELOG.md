@@ -15,6 +15,16 @@
 - Read filter also with panel-complete 31-mers (2 to 20 copies in the genome, all inside targets or
   decoys): such reads can be judged by the alignment. Not aligned 6 -> 4 of 45,326.
   `PJALIGN_COMPLETE=0`: genome-unique 31-mers only. The scan writes `REF.pjalign-kmers.complete`.
+- Targeted mode aligns only chains of at least half the best chain's score (`PJALIGN_CHAIN_RATIO`,
+  0 = all as before). Whole GRCh38, MHC + KIR + LPA + BRCA1/2, 10.9 million simulated pairs,
+  4 threads: 266 s -> 157 s (median of 3); of 1,254,426 resolvable reads placed correctly
+  1,250,067 -> 1,250,066, confidently wrong 3 -> 5, reads from elsewhere with MAPQ >= 20 29 -> 31.
+- Tempo, same output byte for byte: R1 and R2 are decompressed in two threads, gzip with the
+  pure-Rust zlib-rs (reading 10.9 million pairs 31.5 s -> 16.7 s); chain backtracking takes anchors
+  from a heap instead of sorting all of them (157 s -> 142 s).
+- pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
+  them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
+  the whole-genome set, mostly LPA KIV-2 and MHC duplications).
 
 ## 0.1.0 (not released yet)
 

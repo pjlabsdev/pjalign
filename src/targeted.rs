@@ -376,6 +376,7 @@ static PARTIAL_KEEP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crat
 static PAIR_UNIQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIRUNIQ", "").map_or(true, |v| v != "0"));
 static MAPQ2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ2", "").map_or(true, |v| v != "0"));
 static COMPLETE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_COMPLETE", "").map_or(true, |v| v != "0"));
+static CHAIN_RATIO: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_CHAIN_RATIO", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "0"));
 
 /// alignments of a read pair with the own aligner (from hla-wgs): the best proper pair on one target
@@ -593,10 +594,15 @@ impl Panel {
         let decoy_bp: usize = decoy_seqs.iter().map(|d| d.1.len()).sum();
         eprintln!("pjalign: {} targets, {} unique 31-mers, {} decoy loci ({} kb) ({:.0} s)", tg.len(), scan.unique.len(), decoy_seqs.len(), decoy_bp / 1000, t0.elapsed().as_secs_f64());
         let n_targets = tg.len();
+        // chains below half the best chain are not aligned (PJALIGN_CHAIN_RATIO, 0 = all, as 0.1.0).
+        // Whole GRCh38, MHC + KIR + LPA + BRCA1/2, 10.9 million simulated pairs: 266 -> 148 s at 4
+        // threads; confidently wrong 3 -> 5 and reads from elsewhere with MAPQ >= 20 29 -> 31 of
+        // 1,254,426 (within the spread of single reads), placed correctly 1,250,067 -> 1,250,066.
+        let opts = aln::Opts { chain_ratio: *CHAIN_RATIO, ..aln::Opts::sr() };
         let idx = aln::Index::new(
             tg.iter().map(|t| t.name.clone()).chain(decoy_seqs.iter().map(|d| d.0.clone())).collect(),
             tg.iter().map(|t| t.seq.clone()).chain(decoy_seqs.iter().map(|d| d.1.clone())).collect(),
-            aln::Opts::sr(),
+            opts,
         );
         let targets = tg.into_iter().map(|t| Target { name: t.name, seq: vec![], chrom: t.chrom, start: t.start }).collect();
         eprintln!("pjalign: {} panel-complete 31-mers (copies only in targets and decoys)", scan.complete.len());

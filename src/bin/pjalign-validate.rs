@@ -14,6 +14,8 @@
 //!       placement against the truth in the read names, inside the regions
 //!   pjalign-validate table EVAL.tsv [--times TIMES.tsv]
 //!       markdown table of all evaluated tools (for README, paper and PR)
+//!   pjalign-validate resolve --ref REF.fa --regions R.bed --out UNRESOLVABLE.tsv A.sam B.sam ...
+//!       reads whose origin has a copy within 2 bases where some tool placed them (eval --exclude)
 //!   pjalign-validate view FILE.bam
 //!       BAM as SAM text (to compare two BAM files record by record)
 //!
@@ -241,12 +243,16 @@ fn append(out: Option<String>, head: &str, line: &str) {
 }
 
 fn eval(v: &[String]) {
-    let opts = ["--regions", "--label", "--out", "--all"];
+    let opts = ["--regions", "--label", "--out", "--all", "--exclude"];
     let regions = read_bed(&arg(v, "--regions").unwrap_or_else(|| die("--regions is needed")));
     let label = arg(v, "--label").unwrap_or_else(|| "tool".into());
     let pos = positional(v, &opts);
     let [path] = pos[..] else { die("eval: one SAM file") };
     let all: u64 = arg(v, "--all").and_then(|x| x.parse().ok()).unwrap_or(0);
+    // reads no aligner can place (from `resolve`): left out of the judgement, counted apart
+    let exclude: std::collections::HashSet<(String, u8)> = arg(v, "--exclude")
+        .map(|p| std::fs::read_to_string(&p).unwrap_or_else(|e| die(&format!("{p}: {e}"))).lines().filter_map(|l| { let (a, b) = l.split_once('\t')?; Some((a.to_string(), b.parse().ok()?)) }).collect())
+        .unwrap_or_default();
     let inside = |c: &str, p: i64| regions.iter().any(|(rc, s, e)| rc == c && p > *s as i64 && p <= *e as i64);
     // primary alignment per (read, mate): chrom, leftmost incl. clips, mapq
     let mut prim: HashMap<(String, u8), (String, i64, u8)> = HashMap::new();
@@ -272,6 +278,9 @@ fn eval(v: &[String]) {
         let Some((tc, tp)) = truth(&key.0) else { continue };
         let t = tp[key.1 as usize];
         let ok = *c == tc && (p - t).abs() <= TOL;
+        if exclude.contains(key) {
+            continue;
+        }
         if inside(&tc, t) {
             tin.n += 1;
             if ok {
@@ -293,6 +302,7 @@ fn eval(v: &[String]) {
             }
         }
     }
+    let all = all.saturating_sub(exclude.len() as u64);
     if all > tin.n {
         tin.missing = all - tin.n;
         tin.n = all;
@@ -387,6 +397,63 @@ fn table(v: &[String]) {
     }
 }
 
+/// Reads that no aligner can place: the reference window at the read's origin and the window at a
+/// place where some tool put it differ in at most 2 bases (either strand, shifts up to 3). Each read
+/// carries per-read variation and sequencing errors of about that size, so such copies cannot be
+/// told apart. Candidates come from the primary alignments in all given SAM files. Writes one
+/// read name and mate per line.
+fn resolve(v: &[String]) {
+    let opts = ["--ref", "--regions", "--out"];
+    let reference = arg(v, "--ref").unwrap_or_else(|| die("--ref is needed"));
+    let regions = read_bed(&arg(v, "--regions").unwrap_or_else(|| die("--regions is needed")));
+    let out = arg(v, "--out").unwrap_or_else(|| die("--out is needed"));
+    let inside = |c: &str, p: i64| regions.iter().any(|(rc, s, e)| rc == c && p > *s as i64 && p <= *e as i64);
+    let mut cand: HashMap<(String, u8), Vec<(String, i64)>> = HashMap::new();
+    for path in positional(v, &opts) {
+        for l in BufReader::with_capacity(1 << 20, std::fs::File::open(path).unwrap_or_else(|e| die(&format!("{path}: {e}")))).lines() {
+            let l = l.unwrap();
+            if l.starts_with('@') {
+                continue;
+            }
+            let f: Vec<&str> = l.splitn(7, '\t').collect();
+            let flag: u16 = f[1].parse().unwrap_or(4);
+            if flag & 0x904 != 0 {
+                continue;
+            }
+            let Some((tc, tp)) = truth(f[0]) else { continue };
+            let mate = if flag & 0x80 != 0 { 1 } else { 0 };
+            let t = tp[mate as usize];
+            let pos: i64 = f[3].parse().unwrap_or(0) - leading_clip(f[5]);
+            if inside(&tc, t) && !(f[2] == tc && (pos - t).abs() <= TOL) {
+                cand.entry((f[0].to_string(), mate)).or_default().push((f[2].to_string(), pos));
+            }
+        }
+    }
+    eprintln!("pjalign-validate: {} reads placed elsewhere by some tool; loading {reference}", cand.len());
+    let fa: HashMap<String, Vec<u8>> = load_fasta(&reference).into_iter().collect();
+    let win = |c: &str, p: i64| -> Option<&[u8]> {
+        let s = fa.get(c)?;
+        let a = (p - 1).max(0) as usize;
+        s.get(a..a + 150)
+    };
+    let ham = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    let mut keys: Vec<&(String, u8)> = cand.keys().collect();
+    keys.sort();
+    let mut w = io::BufWriter::new(std::fs::File::create(&out).unwrap_or_else(|e| die(&format!("{out}: {e}"))));
+    let mut n = 0;
+    for k in keys {
+        let (tc, tp) = truth(&k.0).unwrap();
+        let Some(o) = win(&tc, tp[k.1 as usize]) else { continue };
+        let oc = revcomp(o);
+        let same = cand[k].iter().any(|(c, p)| (-3..=3).any(|d| win(c, p + d).is_some_and(|x| ham(o, x).min(ham(&oc, x)) <= 2)));
+        if same {
+            n += 1;
+            writeln!(w, "{}\t{}", k.0, k.1).unwrap();
+        }
+    }
+    eprintln!("pjalign-validate: {n} reads cannot be placed by any aligner (copy within 2 bases)");
+}
+
 /// BAM to SAM text on standard output (to compare BAM files record by record)
 fn view(v: &[String]) {
     use noodles::sam::alignment::io::Write as _;
@@ -410,6 +477,7 @@ fn main() {
         Some("eval") => eval(&v[1..]),
         Some("table") => table(&v[1..]),
         Some("view") => view(&v[1..]),
+        Some("resolve") => resolve(&v[1..]),
         Some("--version") => println!("pjalign-validate {}", pjalign::VERSION),
         _ => {
             eprintln!("usage: pjalign-validate simulate|count|run|eval|table ... (see docs/validierung.md)");

@@ -45,6 +45,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_PAIRUNIQ=0` | a read without genome-unique 31-mers always gets MAPQ 0, even with a unique mate (0.1.0) |
 | `PJALIGN_MAPQ2=0` | MAPQ with the earlier linear formula instead of the one of minimap2 |
 | `PJALIGN_COMPLETE=0` | read filter with genome-unique 31-mers only |
+| `PJALIGN_CHAIN_RATIO=x` | targeted mode: align chains of at least x times the best chain score (default 0.5; 0 = all) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |
 | `PJALIGN_SUBC=0` | MAPQ without competing chains |
 | `PJALIGN_RESCUE=0` / `=old` | no mate rescue / rescue without the whole-read condition |

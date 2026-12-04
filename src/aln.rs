@@ -437,11 +437,14 @@ impl Index {
                 }
             }
         }
-        let mut ord: Vec<usize> = (0..n).collect();
-        ord.sort_by(|&x, &y| f[y].partial_cmp(&f[x]).unwrap().then(x.cmp(&y)));
+        // anchors in the order best score first, equal scores by position, as a full sort gives it;
+        // a heap hands out only as many as the at most four chains need (the sort of all anchors
+        // was 16 % of the alignment time on MHC reads). Scores are >= k > 0, so their bits order
+        // like the numbers. Same chains as before.
+        let mut heap: std::collections::BinaryHeap<(u32, std::cmp::Reverse<usize>)> = (0..n).map(|i| (f[i].to_bits(), std::cmp::Reverse(i))).collect();
         let mut used = vec![false; n];
         let mut out = vec![];
-        for &e in &ord {
+        while let Some((_, std::cmp::Reverse(e))) = heap.pop() {
             if used[e] {
                 continue;
             }
