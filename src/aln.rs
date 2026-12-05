@@ -600,7 +600,7 @@ impl Index {
                 *n += 1;
                 *n <= 4 * self.opts.per_group
             })
-            .take(self.opts.max_align)
+            .take(match ALIGN_CAP.get() { 0 => self.opts.max_align, c => c.min(self.opts.max_align) })
             .filter_map(|(csc, s, fwd, c)| {
                 let qs = if *fwd { q.as_slice() } else { rc.as_slice() };
                 let r = &self.seqs[*s];
@@ -1076,6 +1076,8 @@ thread_local! {
     pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// upper limit for anchors per k-mer for this thread's current read (0 = none)
     pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// most chains aligned for this thread's current read (0 = the option)
+    pub static ALIGN_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

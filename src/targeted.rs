@@ -1147,8 +1147,10 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                 _ => {
                     // a pair without unique k-mers ends with MAPQ 0: a cheap placement is enough
                     aln::OCC_CAP.set(*ALIGN_OCC);
+                    aln::ALIGN_CAP.set(*ALIGN_CHAINS);
                     let r = panel.align_pair(x, y);
                     aln::OCC_CAP.set(0);
+                    aln::ALIGN_CAP.set(0);
                     if r.is_empty() && *FB_DEBUG {
                         eprintln!("fb-empty {} {} {}", x.name, String::from_utf8_lossy(&x.seq), String::from_utf8_lossy(&y.seq));
                     }
@@ -1199,8 +1201,9 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
     if ax.max(ay) >= *ALIGN_T && ax.min(ay) >= *ALIGN_T2 && ok(ax, bx) && ok(ay, by) { 2 } else { 0 }
 }
 static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));
-static ALIGN_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static ALIGN_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(50));
 static ALIGN_DECOY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DECOY", "").map_or(true, |v| v != "0"));
-static ALIGN_DM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
+static ALIGN_DM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(25));
 static FB_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_FB_DEBUG").is_ok());
+static ALIGN_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
 static ALIGN_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));

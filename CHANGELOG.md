@@ -84,6 +84,12 @@
   1,247,363), confidently wrong 1, not aligned 585 unchanged. Margin 20 / 40 / 50: from elsewhere 0 / 3
   / 5, correct with MAPQ >= 20 1,246,967 / 1,247,877 / 1,248,027. BRCA1/2 set: 45,324 -> 45,322.
   Chains of at least 60 / 70 % of the best (instead of 50 %): from elsewhere 5 -> 6 / 9, not taken.
+- Pairs that lie wholly in the targets but whose 31-mers are also in a decoy (copies of an MHC or LPA
+  segment) are aligned as well when the decoys hold at most 25 more of them (`PJALIGN_ALIGN_DM`,
+  before 10), cheaply: at most 3 chains (`PJALIGN_ALIGN_CHAINS`) and 50 anchor hits per k-mer
+  (`PJALIGN_ALIGN_OCC`); they keep MAPQ 0. Whole-genome set, same run: 60.7 / 60.3 s -> 60.3 / 60.0 s;
+  not aligned 585 -> 310 (minimap2 110), placed wrongly with MAPQ < 20 29 -> 35, correct with MAPQ >= 20
+  1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set unchanged.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
