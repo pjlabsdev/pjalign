@@ -59,6 +59,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_ALIGN_T=n` | targeted mode: a pair without unique k-mers is still aligned (MAPQ 0) when one mate has at least n distinct 31-mers of the targets and the other `PJALIGN_ALIGN_T2` (default 60 and 60; 0 = off) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 10); `PJALIGN_ALIGN_DECOY=0` drops that test |
 | `PJALIGN_ALIGN_OCC=n` | anchor hit limit for those pairs (default 0 = as for all pairs) |
+| `PJALIGN_HUGE=0` | filters without 2 MB pages (default: asked for on Linux; same output) |
 | `PJALIGN_DECOY_KMERS=n` | targeted mode: a 1 kb window becomes a decoy with at least n paralog k-mers (default 20; 0.1.0: 30); new cache |
 | `PJALIGN_DECOY_COPIES=n` | targeted mode: k-mers with 2 to n copies in the genome count as paralog k-mers (default 20) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |

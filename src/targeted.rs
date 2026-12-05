@@ -351,6 +351,30 @@ fn bloom_has(b: &[u64], k: u64) -> bool {
     bloom_hashes(k).iter().all(|&i| b[i >> 6] >> (i & 63) & 1 != 0)
 }
 
+/// a zeroed table of `n` words whose pages the kernel may back with 2 MB pages (Linux): the filters
+/// are looked up at random, and with 4 kB pages nearly every lookup also misses the TLB
+fn zeroed_huge(n: usize) -> Vec<u64> {
+    #[allow(unused_mut)]
+    let mut v = vec![0u64; n];
+    #[cfg(target_os = "linux")]
+    if *HUGE {
+        let (p, len) = (v.as_mut_ptr() as usize, n * 8);
+        let a = (p + (1 << 21) - 1) & !((1 << 21) - 1);
+        let e = (p + len) & !((1 << 21) - 1);
+        if e > a {
+            unsafe { libc::madvise(a as *mut libc::c_void, e - a, libc::MADV_HUGEPAGE) };
+        }
+    }
+    v
+}
+static HUGE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HUGE", "").map_or(true, |v| v != "0"));
+
+fn zeroed_huge_atomic(n: usize) -> Vec<std::sync::atomic::AtomicU64> {
+    let mut v = std::mem::ManuallyDrop::new(zeroed_huge(n));
+    // AtomicU64 has the layout of u64
+    unsafe { Vec::from_raw_parts(v.as_mut_ptr() as *mut std::sync::atomic::AtomicU64, v.len(), v.capacity()) }
+}
+
 /// build (once, cached as REF.<suffix>.bloom) the filter of genome 31-mers outside `panel`
 fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) -> io::Result<Vec<u64>> {
     let sig: u64 = panel.iter().fold(0xB100u64, |a, (c, s, e)| {
@@ -363,7 +387,7 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
         use std::io::Read;
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_ok() && u64::from_le_bytes(head) == sig {
-            let mut v = vec![0u64; words];
+            let mut v = zeroed_huge(words);
             let buf = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, words * 8) };
             if f.read_exact(buf).is_ok() {
                 return Ok(v);
@@ -371,7 +395,7 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
         }
     }
     eprintln!("pjalign: 31-mers of the genome outside the panel (once; cached in {path})");
-    let bits: Vec<std::sync::atomic::AtomicU64> = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+    let bits = zeroed_huge_atomic(words);
     let mut contig: Vec<u8> = vec![];
     let mut name = String::new();
     let flush = |name: &str, contig: &mut Vec<u8>| {
@@ -746,22 +770,27 @@ fn dbits_of(k: u64) -> [usize; 2] {
     [(k.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) >> 35) as usize, (k.wrapping_mul(0x1656_67B1_9E37_79F9) >> 35) as usize]
 }
 
-fn ubit(k: u64) -> usize {
-    (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 37) as usize
+/// the filter word of a 31-mer and its bits in it: two for a filter 31-mer (`unique`), one for a
+/// 31-mer of the targets. One 64-bit word per k-mer (blocked Bloom filter, 2^22 words, 32 MB): a read
+/// k-mer touches one cache line, and the two unique bits make a false hit (which costs a hash set
+/// lookup) rare (~0.2 % instead of ~4 % with one bit per slot)
+#[inline]
+fn uword(k: u64) -> (usize, u64, u64) {
+    let w = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 42) as usize;
+    let x = k.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> 40;
+    ((w), (1u64 << (x & 63)) | (1u64 << (x >> 6 & 63)), 1u64 << (x >> 12 & 63))
 }
 
-/// two bits per slot of 2^27 (32 MB, as small as the old one-bit filter: the hot path of every read): bit 0 a filter 31-mer (`unique`), bit 1 a 31-mer of the targets;
-/// both tests of a read k-mer touch the same word
 fn ubits_of(set: &AHashSet<u64>, targets: &[Vec<u8>]) -> Vec<u64> {
-    let mut v = vec![0u64; 1 << 22];
+    let mut v = zeroed_huge(1 << 22);
     for &k in set {
-        let b = ubit(k);
-        v[b >> 5] |= 1 << (2 * (b & 31));
+        let (w, u, _) = uword(k);
+        v[w] |= u;
     }
     for sq in targets {
         kmers(sq, |k| {
-            let b = ubit(k);
-            v[b >> 5] |= 2 << (2 * (b & 31));
+            let (w, _, t) = uword(k);
+            v[w] |= t;
         });
     }
     v
@@ -856,7 +885,7 @@ impl Panel {
             screen.extend(scan.complete);
         }
         let pbits = if *U61 && ELSEWHERE.get().is_some() {
-            let v: Vec<std::sync::atomic::AtomicU64> = (0..1usize << 24).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+            let v = zeroed_huge_atomic(1 << 24);
             // only the targets: a read from a decoy has 61-mers that only the panel has as well
             idx.seqs[..n_targets].par_iter().for_each(|sq| {
                 long_kmers(sq, *EK, |_, k| {
@@ -871,7 +900,7 @@ impl Panel {
         };
         let ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
         let dbits = if *ALIGN_T > 0 {
-            let mut v = vec![0u64; 1 << 23];
+            let mut v = zeroed_huge(1 << 23);
             for sq in &idx.seqs[n_targets..] {
                 kmers(sq, |k| {
                     for b in dbits_of(k) {
@@ -932,12 +961,12 @@ impl Panel {
         let Some(uniq) = &self.unique else { return (true, 0) };
         let (mut n, mut t) = (0, 0u32);
         kmers_while(s, |k| {
-            let b = ubit(k);
-            let w = self.ubits[b >> 5] >> (2 * (b & 31));
-            if w & 1 != 0 && uniq.contains(&k) {
+            let (i, u, tm) = uword(k);
+            let w = self.ubits[i];
+            if w & u == u && uniq.contains(&k) {
                 n += 1;
             }
-            t += (w >> 1 & 1) as u32;
+            t += (w & tm != 0) as u32;
             n < 2
         });
         (n >= 2, t)
@@ -951,8 +980,8 @@ impl Panel {
         v.dedup();
         let (mut t, mut d) = (0, 0);
         for &k in &v {
-            let b = ubit(k);
-            t += (self.ubits[b >> 5] >> (2 * (b & 31) + 1) & 1) as u32;
+            let (i, _, tm) = uword(k);
+            t += (self.ubits[i] & tm != 0) as u32;
             d += dbits_of(k).iter().all(|&c| self.dbits[c >> 6] >> (c & 63) & 1 != 0) as u32;
         }
         (t, d)
@@ -961,8 +990,8 @@ impl Panel {
     fn target_kmers(&self, s: &[u8]) -> u32 {
         let mut t = 0u32;
         kmers(s, |k| {
-            let b = ubit(k);
-            t += (self.ubits[b >> 5] >> (2 * (b & 31) + 1) & 1) as u32;
+            let (i, _, tm) = uword(k);
+            t += (self.ubits[i] & tm != 0) as u32;
         });
         t
     }
@@ -984,8 +1013,8 @@ impl Panel {
         let Some(uniq) = &self.unique else { return true };
         let mut n = 0;
         kmers_while(s, |k| {
-            let b = ubit(k);
-            if self.ubits[b >> 5] >> (2 * (b & 31)) & 1 != 0 && uniq.contains(&k) {
+            let (i, u, _) = uword(k);
+            if self.ubits[i] & u == u && uniq.contains(&k) {
                 n += 1;
             }
             n < 2

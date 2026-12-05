@@ -64,6 +64,12 @@
   Whole-genome set, 4 threads: not aligned 1,677 -> 607 (minimap2 110), correct with MAPQ >= 20,
   confidently wrong and from elsewhere with MAPQ >= 20 unchanged (1,248,119 / 1 / 5), 58 s -> 61 s.
   Without the decoy test 161 not aligned but 93 s; threshold 40: 69 but 133 s. BRCA1/2 set unchanged.
+- Read filter: one 64-bit filter word per 31-mer with two bits for a filter 31-mer and one for a target
+  31-mer (blocked Bloom filter, 32 MB): false hits that cost a hash set lookup ~4 % -> ~0.2 %. The
+  filters (31-mer filter, genome 61-mers, target 61-mers, decoy 31-mers) ask Linux for 2 MB pages
+  (`PJALIGN_HUGE=0`: not), same output. Whole-genome set, same run: 61.5 / 59.0 s -> 59.9 / 56.6 s
+  (192 / 186 -> 188 / 173 CPU-s); correct with MAPQ >= 20 1,248,119 -> 1,248,127, not aligned 607 -> 585,
+  confidently wrong 1, from elsewhere with MAPQ >= 20 5.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
