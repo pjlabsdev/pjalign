@@ -559,6 +559,19 @@ pub fn contigs(reference: &str) -> io::Result<Vec<(String, u64)>> {
 
 /// Everything one alignment run needs: the reference's contigs, the targets, the aligner index over
 /// targets and decoys, and the read filter.
+fn ubit(k: u64) -> usize {
+    (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 36) as usize
+}
+
+fn ubits_of(set: &AHashSet<u64>) -> Vec<u64> {
+    let mut v = vec![0u64; 1 << 22];
+    for &k in set {
+        let b = ubit(k);
+        v[b >> 6] |= 1 << (b & 63);
+    }
+    v
+}
+
 pub struct Panel {
     pub contigs: Vec<(String, u64)>,
     pub names: Vec<String>,
@@ -569,6 +582,9 @@ pub struct Panel {
     pub idx: aln::Index,
     /// genome-unique 31-mers of the targets; None in panel mode (no read filter)
     pub unique: Option<AHashSet<u64>>,
+    /// bit filter in front of `unique` (2^28 bits, one bit per k-mer): most read k-mers miss it and
+    /// never touch the hash set
+    ubits: Vec<u64>,
     /// decoy loci: chromosome, start, end (0-based)
     pub decoys: Vec<(String, u64, u64)>,
 }
@@ -634,7 +650,7 @@ impl Panel {
         if *COMPLETE {
             screen.extend(scan.complete);
         }
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: Some(screen), decoys: scan.decoys })
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, ubits: ubits_of(&screen), unique: Some(screen), decoys: scan.decoys })
     }
 
     /// panel mode: every sequence of a small FASTA is a target, coordinates are on these sequences
@@ -657,7 +673,7 @@ impl Panel {
         let targets = seqs.iter().map(|s| Target { name: s.0.clone(), seq: vec![], chrom: s.0.clone(), start: 0 }).collect();
         let n_targets = seqs.len();
         let idx = aln::Index::new(seqs.iter().map(|s| s.0.clone()).collect(), seqs.into_iter().map(|s| s.1).collect(), aln::Opts::sr());
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, decoys: vec![] })
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, ubits: vec![], decoys: vec![] })
     }
 
     /// does a read carry at least two genome-unique 31-mers of the targets (always true in panel mode)
@@ -665,7 +681,8 @@ impl Panel {
         let Some(uniq) = &self.unique else { return true };
         let mut n = 0;
         kmers(s, |k| {
-            if uniq.contains(&k) {
+            let b = ubit(k);
+            if n < 2 && self.ubits[b >> 6] >> (b & 63) & 1 != 0 && uniq.contains(&k) {
                 n += 1;
             }
         });

@@ -45,6 +45,8 @@
   45,314 -> 45,320 of 45,326.
 - Chaining computes the gap log from a table, and targeted mode chains without the shape memo
   (same output byte for byte, a few percent less CPU).
+- Read filter: a 32 MB bit filter in front of the hash set of filter 31-mers, and the count stops at
+  two. Same output byte for byte; whole-genome set 173 -> 147 CPU seconds, 54 -> 47 s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
