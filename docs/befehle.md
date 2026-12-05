@@ -51,6 +51,11 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_OCC_RETRY_MAX=n` | targeted mode: hit limit for that second alignment (default 150) |
 | `PJALIGN_WIN=n` | targeted mode: look reads up with minimizers of n consecutive 21-mers (default 11; 0 = every 21-mer) |
 | `PJALIGN_FULL=x` | targeted mode: seed again with every 21-mer when the best chain covers less than x of the read (default 0 = never) |
+| `PJALIGN_ELSEWHERE=0` | targeted mode: no test against the rest of the genome (default on: a read placed with MAPQ >= 20 whose 61-mers around its differences occur exactly elsewhere in the genome gets MAPQ 0, with its mate); needs `REF.pjalign-kmers.bloom61` (2 GB, built once) |
+| `PJALIGN_ELSEWHERE_NM=n` | that test only for reads with at least n differences (default 2: a single difference is mostly a sequencing error, and in an Alu or L1 some other copy has it) |
+| `PJALIGN_ELSEWHERE_PCT=p`, `PJALIGN_ELSEWHERE_MIN=n`, `PJALIGN_ELSEWHERE_K=k` | share of those 61-mers that must occur elsewhere (default 95), their least number (12), k-mer length (61) |
+| `PJALIGN_U61=0` | targeted mode: read filter without 61-mers (default on: a read also passes with at least 5 61-mers that occur in the targets and nowhere else in the genome) |
+| `PJALIGN_U61_MIN=n`, `PJALIGN_U61_T=n` | number of such 61-mers (default 5); 31-mers of the read in the targets before the test (default 85) |
 | `PJALIGN_DECOY_KMERS=n` | targeted mode: a 1 kb window becomes a decoy with at least n paralog k-mers (default 20; 0.1.0: 30); new cache |
 | `PJALIGN_DECOY_COPIES=n` | targeted mode: k-mers with 2 to n copies in the genome count as paralog k-mers (default 20) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |

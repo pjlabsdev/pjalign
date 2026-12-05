@@ -47,6 +47,17 @@
   (same output byte for byte, a few percent less CPU).
 - Read filter: a 32 MB bit filter in front of the hash set of filter 31-mers, and the count stops at
   two. Same output byte for byte; whole-genome set 173 -> 147 CPU seconds, 54 -> 47 s.
+- Test against the rest of the genome (`PJALIGN_ELSEWHERE`, default on): a Bloom filter of the
+  61-mers of GRCh38 outside targets and decoys (2^34 bits, cached as `REF.pjalign-kmers.bloom61`,
+  2 GB). A read placed with MAPQ >= 20 and at least 2 differences whose 61-mers around the differences
+  occur elsewhere (95 %, at least 12) gets MAPQ 0, with its mate. Read filter also with 61-mers
+  (`PJALIGN_U61`, default on): a read with at least 85 target 31-mers passes with 5 61-mers that occur
+  in the targets and nowhere else. The 31-mer filter now carries a second bit per slot (31-mer of the
+  targets), 2^27 slots, 32 MB as before. Whole-genome set as above, same run, 4 threads: 55 s / 170
+  CPU-s -> 59 s / 182 CPU-s (minimap2 605 s / 1,577 CPU-s); correct with MAPQ >= 20 1,246,615 ->
+  1,248,119 (minimap2 1,247,363), not aligned 3,340 -> 1,677 (110), confidently wrong 1 -> 1 (22),
+  from elsewhere with MAPQ >= 20 8 -> 5 (0). BRCA1/2 set: correct with MAPQ >= 20 45,314 -> 45,324 of
+  45,326, not aligned 4 -> 0, wrong and from elsewhere with MAPQ >= 20 0 -> 0.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

@@ -61,9 +61,50 @@ fn kmers(s: &[u8], mut f: impl FnMut(u64)) {
     }
 }
 
+/// canonical 31-mers until `f` returns false
+fn kmers_while(s: &[u8], mut f: impl FnMut(u64) -> bool) {
+    let mask = (1u64 << (2 * K)) - 1;
+    let shift = 2 * (K - 1);
+    let (mut fw, mut rv, mut valid) = (0u64, 0u64, 0usize);
+    for &c in s {
+        match enc(c) {
+            Some(x) => {
+                fw = ((fw << 2) | x) & mask;
+                rv = (rv >> 2) | ((3 - x) << shift);
+                valid += 1;
+                if valid >= K && !f(fw.min(rv)) {
+                    return;
+                }
+            }
+            None => valid = 0,
+        }
+    }
+}
+
 fn read_fasta_region(fa: &mut noodles::fasta::io::IndexedReader<noodles::fasta::io::BufReader<std::fs::File>>, chrom: &str, s: u64, e: u64) -> io::Result<Vec<u8>> {
     let region: noodles::core::Region = format!("{chrom}:{}-{e}", s + 1).parse().map_err(io::Error::other)?;
     Ok(fa.query(&region)?.sequence().as_ref().iter().map(|b| b.to_ascii_uppercase()).collect())
+}
+
+/// canonical k-mers up to 63 bases, hashed to 64 bits, with their start offset (k-mers with N skipped)
+fn long_kmers(s: &[u8], k: usize, mut f: impl FnMut(usize, u64)) {
+    let mask = if k == 64 { u128::MAX } else { (1u128 << (2 * k)) - 1 };
+    let shift = 2 * (k - 1);
+    let (mut fw, mut rv, mut valid) = (0u128, 0u128, 0usize);
+    for (i, &c) in s.iter().enumerate() {
+        match enc(c) {
+            Some(x) => {
+                fw = ((fw << 2) | x as u128) & mask;
+                rv = (rv >> 2) | (((3 - x) as u128) << shift);
+                valid += 1;
+                if valid >= k {
+                    let m = fw.min(rv);
+                    f(i + 1 - k, (m as u64) ^ ((m >> 64) as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93).rotate_left(29));
+                }
+            }
+            None => valid = 0,
+        }
+    }
 }
 
 /// canonical 31-mers with their start offset
@@ -282,6 +323,139 @@ fn write_set(path: &str, sig: u64, set: &AHashSet<u64>) {
     }
 }
 
+/// 31-mers of the genome outside the panel (targets and decoys), as a Bloom filter of 2^34 bits with
+/// three hashes (2 GB, about 5 % false positives for 2.9 billion k-mers). A read placed in the panel
+/// whose differences from its place there are found as exact 31-mers elsewhere in the genome comes
+/// from that other copy; a true variant of the sample gives 31-mers that the genome does not have.
+pub static ELSEWHERE: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+const BLOOM_BITS: u32 = 34;
+static ELSEWHERE_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE", "").map_or(true, |v| v != "0"));
+
+fn bloom_hashes(k: u64) -> [usize; 3] {
+    let h = |c: u64| (k.wrapping_mul(c) >> (64 - BLOOM_BITS)) as usize;
+    [h(0x9E37_79B9_7F4A_7C15), h(0xC2B2_AE3D_27D4_EB4F), h(0x1656_67B1_9E37_79F9)]
+}
+
+fn pbit_hashes(k: u64) -> [usize; 2] {
+    let h = |c: u64| (k.wrapping_mul(c) >> 34) as usize;
+    [h(0xA076_1D64_78BD_642F), h(0xE703_7ED1_A0B4_28DB)]
+}
+
+static U61: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_U61", "").map_or(true, |v| v != "0"));
+/// a read of the targets has nearly all its 31-mers there (120 of a 150-base read, 89 with one error)
+static U61_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_U61_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(85));
+pub static U61_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static U61_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_U61_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
+
+fn bloom_has(b: &[u64], k: u64) -> bool {
+    bloom_hashes(k).iter().all(|&i| b[i >> 6] >> (i & 63) & 1 != 0)
+}
+
+/// build (once, cached as REF.<suffix>.bloom) the filter of genome 31-mers outside `panel`
+fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) -> io::Result<Vec<u64>> {
+    let sig: u64 = panel.iter().fold(0xB100u64, |a, (c, s, e)| {
+        let x = c.bytes().fold(*s ^ (*e << 20), |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
+        a.wrapping_add(x.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    });
+    let path = format!("{reference}.{suffix}.bloom{}", *EK);
+    let words = 1usize << (BLOOM_BITS - 6);
+    if let Ok(mut f) = std::fs::File::open(&path) {
+        use std::io::Read;
+        let mut head = [0u8; 8];
+        if f.read_exact(&mut head).is_ok() && u64::from_le_bytes(head) == sig {
+            let mut v = vec![0u64; words];
+            let buf = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, words * 8) };
+            if f.read_exact(buf).is_ok() {
+                return Ok(v);
+            }
+        }
+    }
+    eprintln!("pjalign: 31-mers of the genome outside the panel (once; cached in {path})");
+    let bits: Vec<std::sync::atomic::AtomicU64> = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+    let mut contig: Vec<u8> = vec![];
+    let mut name = String::new();
+    let flush = |name: &str, contig: &mut Vec<u8>| {
+        let ins: Vec<(u64, u64)> = panel.iter().filter(|x| x.0 == name).map(|x| (x.1, x.2)).collect();
+        let chunk = 4_000_000usize;
+        (0..contig.len().div_ceil(chunk)).into_par_iter().for_each(|i| {
+            let s = i * chunk;
+            let e = ((i + 1) * chunk + K - 1).min(contig.len());
+            let e = (e + *EK - K).min(contig.len());
+            long_kmers(&contig[s..e], *EK, |o, k| {
+                let p = (s + o) as u64;
+                if ins.iter().any(|&(a, b)| p >= a && p + *EK as u64 <= b) {
+                    return;
+                }
+                for i in bloom_hashes(k) {
+                    bits[i >> 6].fetch_or(1 << (i & 63), std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        });
+        contig.clear();
+    };
+    for line in BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?).lines() {
+        let line = line?;
+        if let Some(h) = line.strip_prefix('>') {
+            flush(&name, &mut contig);
+            name = h.split_whitespace().next().unwrap_or("").to_string();
+        } else {
+            contig.extend(line.trim_end().as_bytes());
+        }
+    }
+    flush(&name, &mut contig);
+    let v: Vec<u64> = bits.into_iter().map(|a| a.into_inner()).collect();
+    let mut out = Vec::with_capacity(8 + words * 8);
+    out.extend(sig.to_le_bytes());
+    out.extend(unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, words * 8) });
+    if std::fs::write(&path, out).is_err() {
+        eprintln!("pjalign: could not write {path} (continuing)");
+    }
+    Ok(v)
+}
+
+/// does the read match another copy of the genome, outside the panel, better than its place `p`?
+/// Its 31-mers that the place does not have (around its differences) are looked up in the genome
+fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
+    let Some(b) = ELSEWHERE.get() else { return false };
+    // a single difference is most often a sequencing error, and inside a repeat (Alu, L1) the 61-mers
+    // around it are found in some other copy of the repeat: only reads with ELSEWHERE_NM differences
+    if (p.nm as u32) < *ELSEWHERE_NM {
+        return false;
+    }
+    let r = &idx.seqs[p.seq];
+    let mut own: AHashSet<u64> = AHashSet::with_capacity(256);
+    long_kmers(&r[p.r_st.saturating_sub(70)..(p.r_en + 70).min(r.len())], *EK, |_, k| {
+        own.insert(k);
+    });
+    let (mut n, mut hit) = (0u32, 0u32);
+    // exact early stop: with at most `all` novel 61-mers, more than all*(100-PCT)/100 misses can no
+    // longer reach PCT, so the remaining Bloom lookups (cache misses) are skipped
+    let all = (q.len() + 1).saturating_sub(*EK) as u32;
+    let mut miss = 0u32;
+    long_kmers(&q.to_ascii_uppercase(), *EK, |_, k| {
+        if miss * 100 > all * (100 - *ELSEWHERE_PCT) || own.contains(&k) {
+            return;
+        }
+        n += 1;
+        if bloom_has(b, k) {
+            hit += 1;
+        } else {
+            miss += 1;
+        }
+    });
+    let r = n >= *ELSEWHERE_MIN && hit * 100 >= n * *ELSEWHERE_PCT;
+    if r && std::env::var("PJALIGN_ELSEWHERE_DEBUG").is_ok() {
+        eprintln!("elsewhere n={n} hit={hit} seq={} r={}-{} nm={} fwd={} q={}", idx.names[p.seq], p.r_st, p.r_en, p.nm, p.fwd, String::from_utf8_lossy(q));
+    }
+    r
+}
+static ELSEWHERE_PCT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_PCT", "").ok().and_then(|v| v.parse().ok()).unwrap_or(95));
+/// length of the k-mers for the test against the rest of the genome: 61 (two 31-mers): a sequencing
+/// error inside a repeat (Alu) gives 31-mers that some other copy of the repeat has, rarely 61-mers
+static EK: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_K", "").ok().and_then(|v| v.parse().ok()).unwrap_or(61).clamp(31, 63));
+static ELSEWHERE_NM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(2));
+static ELSEWHERE_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(12));
+
 /// one mate's alignment placed on the reference
 pub struct Hit {
     pub tid: usize,
@@ -484,6 +658,7 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         }
     }
     let mut out: [Vec<Hit>; 2] = [vec![], vec![]];
+    let mut gone = false;
     for k in 0..2 {
         let Some(pi) = pick[k] else { continue };
         let p = &m[k][pi];
@@ -496,6 +671,9 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         let mut q = mapq_of(p.score, s2, p);
         if paired.is_some() {
             q = qpe[k].unwrap_or(q).max(q);
+        }
+        if q >= 20 && from_elsewhere(idx, p, qs[k]) {
+            gone = true;
         }
         out[k].push(to_hit(p, qlen, targets, tids, q, false));
         // supplementary: hits on a part of the read the primary does not cover (split reads)
@@ -518,6 +696,10 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             covered.push((h.q_st, h.q_en));
             out[k].push(to_hit(h, qlen, targets, tids, q.min(sq), true));
         }
+    }
+    if gone {
+        // the fragment comes from a copy outside the panel: no confident placement for either mate
+        out.iter_mut().flatten().for_each(|h| h.mapq = 0);
     }
     let [a, b] = out;
     (a, b)
@@ -560,14 +742,22 @@ pub fn contigs(reference: &str) -> io::Result<Vec<(String, u64)>> {
 /// Everything one alignment run needs: the reference's contigs, the targets, the aligner index over
 /// targets and decoys, and the read filter.
 fn ubit(k: u64) -> usize {
-    (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 36) as usize
+    (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 37) as usize
 }
 
-fn ubits_of(set: &AHashSet<u64>) -> Vec<u64> {
+/// two bits per slot of 2^27 (32 MB, as small as the old one-bit filter: the hot path of every read): bit 0 a filter 31-mer (`unique`), bit 1 a 31-mer of the targets;
+/// both tests of a read k-mer touch the same word
+fn ubits_of(set: &AHashSet<u64>, targets: &[Vec<u8>]) -> Vec<u64> {
     let mut v = vec![0u64; 1 << 22];
     for &k in set {
         let b = ubit(k);
-        v[b >> 6] |= 1 << (b & 63);
+        v[b >> 5] |= 1 << (2 * (b & 31));
+    }
+    for sq in targets {
+        kmers(sq, |k| {
+            let b = ubit(k);
+            v[b >> 5] |= 2 << (2 * (b & 31));
+        });
     }
     v
 }
@@ -585,6 +775,9 @@ pub struct Panel {
     /// bit filter in front of `unique` (2^28 bits, one bit per k-mer): most read k-mers miss it and
     /// never touch the hash set
     ubits: Vec<u64>,
+    /// 61-mers of the panel (targets and decoys), 2^30 bits, two hashes: with the filter of the genome
+    /// outside the panel (ELSEWHERE) a read shows 61-mers that only the panel has (PJALIGN_U61)
+    pbits: Vec<u64>,
     /// decoy loci: chromosome, start, end (0-based)
     pub decoys: Vec<(String, u64, u64)>,
 }
@@ -615,6 +808,11 @@ impl Panel {
                 })
                 .collect::<io::Result<_>>()?
         };
+        if *ELSEWHERE_ON && ELSEWHERE.get().is_none() {
+            let panel: Vec<(String, u64, u64)> = tg.iter().map(|t| (t.chrom.clone(), t.start, t.start + t.seq.len() as u64)).chain(scan.decoys.iter().cloned()).collect();
+            let b = elsewhere_bloom(reference, cache_suffix, &panel)?;
+            let _ = ELSEWHERE.set(b);
+        }
         let decoy_bp: usize = decoy_seqs.iter().map(|d| d.1.len()).sum();
         eprintln!("pjalign: {} targets, {} unique 31-mers, {} decoy loci ({} kb) ({:.0} s)", tg.len(), scan.unique.len(), decoy_seqs.len(), decoy_bp / 1000, t0.elapsed().as_secs_f64());
         let n_targets = tg.len();
@@ -650,7 +848,22 @@ impl Panel {
         if *COMPLETE {
             screen.extend(scan.complete);
         }
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, ubits: ubits_of(&screen), unique: Some(screen), decoys: scan.decoys })
+        let pbits = if *U61 && ELSEWHERE.get().is_some() {
+            let v: Vec<std::sync::atomic::AtomicU64> = (0..1usize << 24).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
+            // only the targets: a read from a decoy has 61-mers that only the panel has as well
+            idx.seqs[..n_targets].par_iter().for_each(|sq| {
+                long_kmers(sq, *EK, |_, k| {
+                    for i in pbit_hashes(k) {
+                        v[i >> 6].fetch_or(1 << (i & 63), std::sync::atomic::Ordering::Relaxed);
+                    }
+                })
+            });
+            v.into_iter().map(|a| a.into_inner()).collect()
+        } else {
+            vec![]
+        };
+        let ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, ubits, pbits, unique: Some(screen), decoys: scan.decoys })
     }
 
     /// panel mode: every sequence of a small FASTA is a target, coordinates are on these sequences
@@ -673,18 +886,74 @@ impl Panel {
         let targets = seqs.iter().map(|s| Target { name: s.0.clone(), seq: vec![], chrom: s.0.clone(), start: 0 }).collect();
         let n_targets = seqs.len();
         let idx = aln::Index::new(seqs.iter().map(|s| s.0.clone()).collect(), seqs.into_iter().map(|s| s.1).collect(), aln::Opts::sr());
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, ubits: vec![], decoys: vec![] })
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, ubits: vec![], pbits: vec![], decoys: vec![] })
     }
 
     /// does a read carry at least two genome-unique 31-mers of the targets (always true in panel mode)
+    /// genome-unique 31-mers (has_unique), or 61-mers that only the panel has (U61)
+    pub fn has_unique2(&self, s: &[u8]) -> bool {
+        self.has_unique(s) || self.unique61(s)
+    }
+
+    /// at least U61_MIN 61-mers of the read occur in the panel and nowhere else in the genome
+    pub fn unique61(&self, s: &[u8]) -> bool {
+        if self.pbits.is_empty() {
+            return false;
+        }
+        // quick look first: a read of the targets has nearly all its 31-mers there
+        if self.target_kmers(s) < *U61_T {
+            return false;
+        }
+        self.unique61_known(s)
+    }
+
+    /// 31-mers of the read in the targets (bit filter), with `unique` in one pass: (unique >= 2, in targets)
+    fn screen_read(&self, s: &[u8]) -> (bool, u32) {
+        let Some(uniq) = &self.unique else { return (true, 0) };
+        let (mut n, mut t) = (0, 0u32);
+        kmers_while(s, |k| {
+            let b = ubit(k);
+            let w = self.ubits[b >> 5] >> (2 * (b & 31));
+            if w & 1 != 0 && uniq.contains(&k) {
+                n += 1;
+            }
+            t += (w >> 1 & 1) as u32;
+            n < 2
+        });
+        (n >= 2, t)
+    }
+
+    fn target_kmers(&self, s: &[u8]) -> u32 {
+        let mut t = 0u32;
+        kmers(s, |k| {
+            let b = ubit(k);
+            t += (self.ubits[b >> 5] >> (2 * (b & 31) + 1) & 1) as u32;
+        });
+        t
+    }
+
+    fn unique61_known(&self, s: &[u8]) -> bool {
+        U61_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(b) = ELSEWHERE.get() else { return false };
+        let inp = |k: u64| pbit_hashes(k).iter().all(|&i| self.pbits[i >> 6] >> (i & 63) & 1 != 0);
+        let mut n = 0u32;
+        long_kmers(s, *EK, |_, k| {
+            if n < *U61_MIN && inp(k) && !bloom_has(b, k) {
+                n += 1;
+            }
+        });
+        n >= *U61_MIN
+    }
+
     pub fn has_unique(&self, s: &[u8]) -> bool {
         let Some(uniq) = &self.unique else { return true };
         let mut n = 0;
-        kmers(s, |k| {
+        kmers_while(s, |k| {
             let b = ubit(k);
-            if n < 2 && self.ubits[b >> 6] >> (b & 63) & 1 != 0 && uniq.contains(&k) {
+            if self.ubits[b >> 5] >> (2 * (b & 31)) & 1 != 0 && uniq.contains(&k) {
                 n += 1;
             }
+            n < 2
         });
         n >= 2
     }
@@ -746,7 +1015,7 @@ impl Panel {
                 // proper pair with a fully aligned mate that has them: the fragment then comes from the
                 // target, as minimap2 decides through the pair (PJALIGN_PAIRUNIQ=0: always MAPQ 0, 81a3375).
                 // Simulated chr13+chr17, BRCA1/2: 306 correctly placed reads in repeats of the genes had MAPQ 0.
-                let (q1, q2) = (self.has_unique(&x.seq), self.has_unique(&y.seq));
+                let (q1, q2) = (self.has_unique2(&x.seq), self.has_unique2(&y.seq));
                 for (h, own, mate, mate_partial, mate_unaligned) in [(&mut h1, q1, q2, p2, u2), (&mut h2, q2, q1, p1, u1)] {
                     let by_pair = *PAIR_UNIQ && proper && mate && !mate_partial;
                     if (!own && !by_pair) || mate_unaligned {
@@ -808,5 +1077,16 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
 }
 
 fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> bool {
-    panel.has_unique(&x.seq) || panel.has_unique(&y.seq)
+    let (ux, tx) = panel.screen_read(&x.seq);
+    if ux {
+        return true;
+    }
+    let (uy, ty) = panel.screen_read(&y.seq);
+    if uy {
+        return true;
+    }
+    if panel.pbits.is_empty() {
+        return false;
+    }
+    (tx >= *U61_T && panel.unique61_known(&x.seq)) || (ty >= *U61_T && panel.unique61_known(&y.seq))
 }
