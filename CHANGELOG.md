@@ -58,6 +58,12 @@
   1,248,119 (minimap2 1,247,363), not aligned 3,340 -> 1,677 (110), confidently wrong 1 -> 1 (22),
   from elsewhere with MAPQ >= 20 8 -> 5 (0). BRCA1/2 set: correct with MAPQ >= 20 45,314 -> 45,324 of
   45,326, not aligned 4 -> 0, wrong and from elsewhere with MAPQ >= 20 0 -> 0.
+- Pairs without unique k-mers are aligned as well (MAPQ 0, as minimap2 aligns every read) when both
+  mates lie nearly wholly in the targets (60 distinct target 31-mers, `PJALIGN_ALIGN_T`) and neither
+  is nearer to a decoy than to the targets (`PJALIGN_ALIGN_DM` 10; decoy 31-mers in a 64 MB filter).
+  Whole-genome set, 4 threads: not aligned 1,677 -> 607 (minimap2 110), correct with MAPQ >= 20,
+  confidently wrong and from elsewhere with MAPQ >= 20 unchanged (1,248,119 / 1 / 5), 58 s -> 61 s.
+  Without the decoy test 161 not aligned but 93 s; threshold 40: 69 but 133 s. BRCA1/2 set unchanged.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

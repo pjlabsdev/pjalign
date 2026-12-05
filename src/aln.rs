@@ -269,7 +269,7 @@ impl Index {
             let stride = self.opts.stride.max(1);
             let mut look = |v: u64, i: usize| {
                 if let Some(&(st, n)) = self.map.get(&v) {
-                    if (n as usize) <= self.opts.max_occ.max(OCC_OVERRIDE.get()) {
+                    if (n as usize) <= occ_limit(self.opts.max_occ) {
                         hl[si].push((i as u32, st, n));
                     } else if (n as usize) <= 5000 {
                         OCC_DROPPED.set(true);
@@ -1010,6 +1010,8 @@ fn align_chain(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Op
 thread_local! {
     /// raises the k-mer hit limit max_occ for the calls of this thread (0: the limit of the index)
     pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// upper limit for anchors per k-mer for this thread's current read (0 = none)
+    pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1898,3 +1900,12 @@ mod tests {
 #[cfg(test)]
 #[path = "props.rs"]
 mod props;
+
+/// anchor hit limit of the current read: the option, raised by OCC_OVERRIDE, lowered by OCC_CAP
+fn occ_limit(max_occ: usize) -> usize {
+    let l = max_occ.max(OCC_OVERRIDE.get());
+    match OCC_CAP.get() {
+        0 => l,
+        c => l.min(c),
+    }
+}

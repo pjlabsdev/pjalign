@@ -741,6 +741,11 @@ pub fn contigs(reference: &str) -> io::Result<Vec<(String, u64)>> {
 
 /// Everything one alignment run needs: the reference's contigs, the targets, the aligner index over
 /// targets and decoys, and the read filter.
+/// two bits of 2^29 for a decoy 31-mer
+fn dbits_of(k: u64) -> [usize; 2] {
+    [(k.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) >> 35) as usize, (k.wrapping_mul(0x1656_67B1_9E37_79F9) >> 35) as usize]
+}
+
 fn ubit(k: u64) -> usize {
     (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 37) as usize
 }
@@ -778,6 +783,8 @@ pub struct Panel {
     /// 61-mers of the panel (targets and decoys), 2^30 bits, two hashes: with the filter of the genome
     /// outside the panel (ELSEWHERE) a read shows 61-mers that only the panel has (PJALIGN_U61)
     pbits: Vec<u64>,
+    /// 31-mers of the decoys, 2^29 bits, two hashes (only with PJALIGN_ALIGN_T)
+    dbits: Vec<u64>,
     /// decoy loci: chromosome, start, end (0-based)
     pub decoys: Vec<(String, u64, u64)>,
 }
@@ -863,7 +870,20 @@ impl Panel {
             vec![]
         };
         let ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, ubits, pbits, unique: Some(screen), decoys: scan.decoys })
+        let dbits = if *ALIGN_T > 0 {
+            let mut v = vec![0u64; 1 << 23];
+            for sq in &idx.seqs[n_targets..] {
+                kmers(sq, |k| {
+                    for b in dbits_of(k) {
+                        v[b >> 6] |= 1 << (b & 63);
+                    }
+                });
+            }
+            v
+        } else {
+            vec![]
+        };
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, ubits, pbits, dbits, unique: Some(screen), decoys: scan.decoys })
     }
 
     /// panel mode: every sequence of a small FASTA is a target, coordinates are on these sequences
@@ -886,7 +906,7 @@ impl Panel {
         let targets = seqs.iter().map(|s| Target { name: s.0.clone(), seq: vec![], chrom: s.0.clone(), start: 0 }).collect();
         let n_targets = seqs.len();
         let idx = aln::Index::new(seqs.iter().map(|s| s.0.clone()).collect(), seqs.into_iter().map(|s| s.1).collect(), aln::Opts::sr());
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, ubits: vec![], pbits: vec![], decoys: vec![] })
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, ubits: vec![], pbits: vec![], dbits: vec![], decoys: vec![] })
     }
 
     /// does a read carry at least two genome-unique 31-mers of the targets (always true in panel mode)
@@ -921,6 +941,21 @@ impl Panel {
             n < 2
         });
         (n >= 2, t)
+    }
+
+    /// distinct 31-mers of the read in the targets and in the decoys
+    fn target_decoy_kmers(&self, s: &[u8]) -> (u32, u32) {
+        let mut v: Vec<u64> = Vec::with_capacity(s.len());
+        kmers(s, |k| v.push(k));
+        v.sort_unstable();
+        v.dedup();
+        let (mut t, mut d) = (0, 0);
+        for &k in &v {
+            let b = ubit(k);
+            t += (self.ubits[b >> 5] >> (2 * (b & 31) + 1) & 1) as u32;
+            d += dbits_of(k).iter().all(|&c| self.dbits[c >> 6] >> (c & 63) & 1 != 0) as u32;
+        }
+        (t, d)
     }
 
     fn target_kmers(&self, s: &[u8]) -> u32 {
@@ -971,7 +1006,7 @@ impl Panel {
                 // MAPQ >= 20 22 -> 9, correct with MAPQ >= 20 -30; 4: 94 s, 3, 12; 2: 157 s, 3, 8. 0 = off.
                 // Only when the limit dropped a k-mer (else nothing was hidden), and with a limit of
                 // PJALIGN_OCC_RETRY_MAX (150) instead of 5000: 105 s -> 70 s, same errors, +10 correct.
-                if *OCC_RETRY_NM > 0 && self.idx.opts.max_occ < 5000 && (aln::OCC_DROPPED.get() || *OCC_RETRY_ALL)
+                if *OCC_RETRY_NM > 0 && aln::OCC_CAP.get() == 0 && self.idx.opts.max_occ < 5000 && (aln::OCC_DROPPED.get() || *OCC_RETRY_ALL)
                     && h1.iter().chain(h2.iter()).any(|z| !z.supp && z.mapq >= 20 && z.nm >= *OCC_RETRY_NM)
                 {
                     OCC_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1061,7 +1096,20 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
         let got: Vec<Option<Vec<Rec>>> = b1
             .par_iter()
             .zip(b2.par_iter())
-            .map(|(x, y)| (self_screen(panel, x, y)).then(|| panel.align_pair(x, y)))
+            .map(|(x, y)| match self_screen(panel, x, y) {
+                0 => None,
+                1 => Some(panel.align_pair(x, y)),
+                _ => {
+                    // a pair without unique k-mers ends with MAPQ 0: a cheap placement is enough
+                    aln::OCC_CAP.set(*ALIGN_OCC);
+                    let r = panel.align_pair(x, y);
+                    aln::OCC_CAP.set(0);
+                    if r.is_empty() && *FB_DEBUG {
+                        eprintln!("fb-empty {} {} {}", x.name, String::from_utf8_lossy(&x.seq), String::from_utf8_lossy(&y.seq));
+                    }
+                    Some(r)
+                }
+            })
             .collect();
         for g in got.into_iter().flatten() {
             c.screened += 1;
@@ -1076,17 +1124,38 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
     Ok((recs, c))
 }
 
-fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> bool {
+fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
     let (ux, tx) = panel.screen_read(&x.seq);
     if ux {
-        return true;
+        return 1;
     }
     let (uy, ty) = panel.screen_read(&y.seq);
     if uy {
-        return true;
+        return 1;
     }
     if panel.pbits.is_empty() {
-        return false;
+        return 0;
     }
-    (tx >= *U61_T && panel.unique61_known(&x.seq)) || (ty >= *U61_T && panel.unique61_known(&y.seq))
+    if (tx >= *U61_T && panel.unique61_known(&x.seq)) || (ty >= *U61_T && panel.unique61_known(&y.seq)) {
+        return 1;
+    }
+    // a pair whose mates both lie (nearly) wholly in the targets is aligned even without unique
+    // k-mers, as minimap2 aligns every read; it keeps a low MAPQ through the pair rule
+    if *ALIGN_T == 0 || tx.max(ty) < *ALIGN_T || tx.min(ty) < *ALIGN_T2 {
+        return 0;
+    }
+    // distinct k-mers only: a tandem repeat (poly-A, satellite) repeats one target 31-mer many times
+    // and a read nearer to a decoy than to the targets comes from that copy outside
+    let ((ax, bx), (ay, by)) = (panel.target_decoy_kmers(&x.seq), panel.target_decoy_kmers(&y.seq));
+    if *FB_DEBUG {
+        eprintln!("fbc {} {ax} {bx} {ay} {by}", x.name);
+    }
+    let ok = |t: u32, d: u32| !*ALIGN_DECOY || d <= t + *ALIGN_DM;
+    if ax.max(ay) >= *ALIGN_T && ax.min(ay) >= *ALIGN_T2 && ok(ax, bx) && ok(ay, by) { 2 } else { 0 }
 }
+static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));
+static ALIGN_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static ALIGN_DECOY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DECOY", "").map_or(true, |v| v != "0"));
+static ALIGN_DM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
+static FB_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_FB_DEBUG").is_ok());
+static ALIGN_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
