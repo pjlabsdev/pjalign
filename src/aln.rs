@@ -217,11 +217,63 @@ fn kmers(s: &[u8], k: usize, mut f: impl FnMut(u64, usize)) {
     }
 }
 
+/// k-mer -> (start in pos, count): open addressing with linear probing, key and value in one 16-byte
+/// slot, so a lookup is mostly one cache line (a hash map keeps control bytes and entries apart), and
+/// the slot can be prefetched before it is needed
+struct KTable {
+    shift: u32,
+    slots: Vec<(u64, u32, u32)>,
+}
+
+impl KTable {
+    fn with_capacity(n: usize) -> KTable {
+        let bits = ((n.max(1) * 3 / 2).next_power_of_two().trailing_zeros()).max(4);
+        KTable { shift: 64 - bits, slots: vec![(0, 0, 0); 1 << bits] }
+    }
+    #[inline]
+    fn slot(&self, k: u64) -> usize {
+        (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
+    }
+    fn insert(&mut self, k: u64, v: (u32, u32)) {
+        let mask = self.slots.len() - 1;
+        let mut i = self.slot(k);
+        while self.slots[i].2 != 0 && self.slots[i].0 != k {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = (k, v.0, v.1);
+    }
+    #[inline]
+    fn get(&self, k: u64) -> Option<(u32, u32)> {
+        let mask = self.slots.len() - 1;
+        let mut i = self.slot(k);
+        loop {
+            let s = self.slots[i];
+            if s.2 == 0 {
+                return None;
+            }
+            if s.0 == k {
+                return Some((s.1, s.2));
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    #[inline]
+    fn prefetch(&self, k: u64) {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            _mm_prefetch(self.slots.as_ptr().add(self.slot(k)) as *const i8, _MM_HINT_T0);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = k;
+    }
+}
+
 pub struct Index {
     pub opts: Opts,
     pub names: Vec<String>,
     pub seqs: Vec<Vec<u8>>,
-    map: AHashMap<u64, (u32, u32)>,
+    map: KTable,
     pos: Vec<(u32, u32)>,
     group: Vec<u32>,
 }
@@ -233,8 +285,12 @@ impl Index {
         for (si, s) in seqs.iter().enumerate() {
             kmers(s, opts.k, |v, i| all.push((v, si as u32, i as u32)));
         }
-        all.sort_unstable();
-        let mut map = AHashMap::with_capacity(all.len() / 4);
+        {
+            use rayon::slice::ParallelSliceMut;
+            all.par_sort_unstable();
+        }
+        let distinct = all.windows(2).filter(|w| w[0].0 != w[1].0).count() + usize::from(!all.is_empty());
+        let mut map = KTable::with_capacity(distinct);
         let mut pos = Vec::with_capacity(all.len());
         let mut i = 0;
         while i < all.len() {
@@ -267,8 +323,9 @@ impl Index {
         let mut hl: [Vec<(u32, u32, u32)>; 2] = [vec![], vec![]];
         for (si, qs) in [q, rc.as_slice()].into_iter().enumerate() {
             let stride = self.opts.stride.max(1);
+            let mut sel: Vec<(u64, usize)> = Vec::with_capacity(qs.len());
             let mut look = |v: u64, i: usize| {
-                if let Some(&(st, n)) = self.map.get(&v) {
+                if let Some((st, n)) = self.map.get(v) {
                     if (n as usize) <= occ_limit(self.opts.max_occ) {
                         hl[si].push((i as u32, st, n));
                     } else if (n as usize) <= 5000 {
@@ -300,16 +357,23 @@ impl Index {
                     }
                     let b = *dq.front().unwrap();
                     if b != last {
-                        look(km[b].1, km[b].2);
+                        sel.push((km[b].1, km[b].2));
                         last = b;
                     }
                 }
             } else {
                 kmers(qs, k, |v, i| {
                     if i % stride == 0 {
-                        look(v, i);
+                        sel.push((v, i));
                     }
                 });
+            }
+            // all slots are fetched from memory side by side before they are read
+            for &(v, _) in &sel {
+                self.map.prefetch(v);
+            }
+            for &(v, i) in &sel {
+                look(v, i);
             }
         }
         part(0, &mut tm);

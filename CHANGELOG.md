@@ -70,6 +70,12 @@
   (`PJALIGN_HUGE=0`: not), same output. Whole-genome set, same run: 61.5 / 59.0 s -> 59.9 / 56.6 s
   (192 / 186 -> 188 / 173 CPU-s); correct with MAPQ >= 20 1,248,119 -> 1,248,127, not aligned 607 -> 585,
   confidently wrong 1, from elsewhere with MAPQ >= 20 5.
+- Large tables (k-mer index, filters) on 2 MB pages through the allocator (Linux, `PJALIGN_HUGE=0`:
+  not), and the k-mer index as an open-addressing table with key and value in one slot whose slots
+  are prefetched for all minimizers of a read before they are read; index sorted in parallel. Same
+  output byte for byte. Whole-genome set, same run: 57.5 / 59.8 s -> 53.8 / 55.0 s (allocator),
+  51.8 / 54.6 s -> 49.8 / 50.3 s, 161 / 169 -> 158 / 157 CPU-s (table; seeding 23.0 -> 14.7 CPU-s;
+  memory 5.5 -> 6.0 GB). minimap2 605 s / 1,577 CPU-s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
