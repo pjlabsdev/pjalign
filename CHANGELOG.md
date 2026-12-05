@@ -76,6 +76,14 @@
   output byte for byte. Whole-genome set, same run: 57.5 / 59.8 s -> 53.8 / 55.0 s (allocator),
   51.8 / 54.6 s -> 49.8 / 50.3 s, 161 / 169 -> 158 / 157 CPU-s (table; seeding 23.0 -> 14.7 CPU-s;
   memory 5.5 -> 6.0 GB). minimap2 605 s / 1,577 CPU-s.
+- Test against the rest of the genome, second rule: a read with sequencing errors of its own fails the
+  95 % share (the 61-mers over its errors are nowhere); it still counts as coming from elsewhere when
+  at least 20 of its 61-mers occur outside the panel and 30 more than at its place here
+  (`PJALIGN_ELSEWHERE_MARGIN`, 0 = off; `PJALIGN_ELSEWHERE_MIN2`). Whole-genome set: from elsewhere
+  with MAPQ >= 20 5 -> 0 (minimap2 0), correct with MAPQ >= 20 1,248,127 -> 1,247,599 (minimap2
+  1,247,363), confidently wrong 1, not aligned 585 unchanged. Margin 20 / 40 / 50: from elsewhere 0 / 3
+  / 5, correct with MAPQ >= 20 1,246,967 / 1,247,877 / 1,248,027. BRCA1/2 set: 45,324 -> 45,322.
+  Chains of at least 60 / 70 % of the best (instead of 50 %): from elsewhere 5 -> 6 / 9, not taken.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

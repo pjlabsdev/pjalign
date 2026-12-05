@@ -54,6 +54,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_ELSEWHERE=0` | targeted mode: no test against the rest of the genome (default on: a read placed with MAPQ >= 20 whose 61-mers around its differences occur exactly elsewhere in the genome gets MAPQ 0, with its mate); needs `REF.pjalign-kmers.bloom61` (2 GB, built once) |
 | `PJALIGN_ELSEWHERE_NM=n` | that test only for reads with at least n differences (default 2: a single difference is mostly a sequencing error, and in an Alu or L1 some other copy has it) |
 | `PJALIGN_ELSEWHERE_PCT=p`, `PJALIGN_ELSEWHERE_MIN=n`, `PJALIGN_ELSEWHERE_K=k` | share of those 61-mers that must occur elsewhere (default 95), their least number (12), k-mer length (61) |
+| `PJALIGN_ELSEWHERE_MARGIN=n`, `PJALIGN_ELSEWHERE_MIN2=n` | second rule of that test: at least MIN2 (20) of the read's 61-mers outside the panel and n (30) more than at its place (0 = off) |
 | `PJALIGN_U61=0` | targeted mode: read filter without 61-mers (default on: a read also passes with at least 5 61-mers that occur in the targets and nowhere else in the genome) |
 | `PJALIGN_U61_MIN=n`, `PJALIGN_U61_T=n` | number of such 61-mers (default 5); 31-mers of the read in the targets before the test (default 85) |
 | `PJALIGN_ALIGN_T=n` | targeted mode: a pair without unique k-mers is still aligned (MAPQ 0) when one mate has at least n distinct 31-mers of the targets and the other `PJALIGN_ALIGN_T2` (default 60 and 60; 0 = off) |

@@ -467,7 +467,21 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
             miss += 1;
         }
     });
-    let r = n >= *ELSEWHERE_MIN && hit * 100 >= n * *ELSEWHERE_PCT;
+    let mut r = n >= *ELSEWHERE_MIN && hit * 100 >= n * *ELSEWHERE_PCT;
+    // a read with sequencing errors of its own: the 61-mers over its errors are nowhere, so the share
+    // test fails; it still comes from elsewhere when clearly more of its 61-mers occur outside the
+    // panel than at its place here
+    if !r && *ELSEWHERE_MARGIN > 0 {
+        let (mut here, mut there) = (0u32, 0u32);
+        long_kmers(&q.to_ascii_uppercase(), *EK, |_, k| {
+            if own.contains(&k) {
+                here += 1;
+            } else if bloom_has(b, k) {
+                there += 1;
+            }
+        });
+        r = there >= *ELSEWHERE_MIN2 && there >= here + *ELSEWHERE_MARGIN;
+    }
     if r && std::env::var("PJALIGN_ELSEWHERE_DEBUG").is_ok() {
         eprintln!("elsewhere n={n} hit={hit} seq={} r={}-{} nm={} fwd={} q={}", idx.names[p.seq], p.r_st, p.r_en, p.nm, p.fwd, String::from_utf8_lossy(q));
     }
@@ -478,6 +492,8 @@ static ELSEWHERE_PCT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| cra
 /// error inside a repeat (Alu) gives 31-mers that some other copy of the repeat has, rarely 61-mers
 static EK: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_K", "").ok().and_then(|v| v.parse().ok()).unwrap_or(61).clamp(31, 63));
 static ELSEWHERE_NM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(2));
+static ELSEWHERE_MARGIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(30));
+static ELSEWHERE_MIN2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_MIN2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static ELSEWHERE_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(12));
 
 /// one mate's alignment placed on the reference
