@@ -2,6 +2,64 @@
 use pjalign::{sam, targeted};
 use std::io::{self, Write};
 
+/// large tables (k-mer index, filters) on 2 MB pages where Linux allows it: they are read at random,
+/// and with 4 kB pages nearly every lookup also misses the TLB. `PJALIGN_HUGE=0`: not asked for.
+#[cfg(target_os = "linux")]
+struct HugeAlloc;
+
+#[cfg(target_os = "linux")]
+static HUGE_ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+#[cfg(target_os = "linux")]
+fn advise(p: *mut u8, size: usize) {
+    const MIN: usize = 16 << 20;
+    if size < MIN || p.is_null() {
+        return;
+    }
+    let on = match HUGE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => {
+            // no allocation here: read the environment without building a String
+            let v = std::env::var_os("PJALIGN_HUGE").is_none_or(|v| v != "0");
+            HUGE_ON.store(v as u8, std::sync::atomic::Ordering::Relaxed);
+            v
+        }
+        x => x == 1,
+    };
+    if on {
+        let a = (p as usize + (1 << 21) - 1) & !((1 << 21) - 1);
+        let e = (p as usize + size) & !((1 << 21) - 1);
+        if e > a {
+            unsafe { libc::madvise(a as *mut libc::c_void, e - a, libc::MADV_HUGEPAGE) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe impl std::alloc::GlobalAlloc for HugeAlloc {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        let p = unsafe { std::alloc::System.alloc(l) };
+        advise(p, l.size());
+        p
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        let p = unsafe { std::alloc::System.alloc_zeroed(l) };
+        advise(p, l.size());
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        let q = unsafe { std::alloc::System.realloc(p, l, n) };
+        advise(q, n);
+        q
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: HugeAlloc = HugeAlloc;
+
 const USAGE: &str = "pjalign {VERSION}: own short-read aligner (PJ Labs), research use only
 
 usage:
