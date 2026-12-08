@@ -883,6 +883,9 @@ impl Panel {
         // the cloud machine: 82 -> 54 s, correct with MAPQ >= 20 1,245,471 -> 1,246,615, confidently
         // wrong 2 -> 1, from elsewhere 9 -> 8, not aligned 3,328 -> 3,340. BRCA1/2 set: 45,314 -> 45,320.
         opts.win = crate::switch("PJALIGN_WIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(11);
+        if let Some(b) = crate::switch("PJALIGN_EXT_BW", "").ok().and_then(|v| v.parse().ok()) {
+            opts.sc.bw = b;
+        }
         opts.full = crate::switch("PJALIGN_FULL", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         opts.max_occ = crate::switch("PJALIGN_MAX_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
         let idx = aln::Index::new(
