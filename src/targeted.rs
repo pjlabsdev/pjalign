@@ -1188,7 +1188,10 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
     }
     // a pair whose mates both lie (nearly) wholly in the targets is aligned even without unique
     // k-mers, as minimap2 aligns every read; it keeps a low MAPQ through the pair rule
-    if *ALIGN_T == 0 || tx.max(ty) < *ALIGN_T || tx.min(ty) < *ALIGN_T2 {
+    // a strong mate (nearly all its 31-mers in the targets, ALIGN_STRONG) carries a weak one down to
+    // ALIGN_WEAK target 31-mers: a mate with many differences (a variant-rich HLA allele)
+    let pass = |a: u32, b: u32| (a.max(b) >= *ALIGN_T && a.min(b) >= *ALIGN_T2) || (*ALIGN_STRONG > 0 && a.max(b) >= *ALIGN_STRONG && a.min(b) >= *ALIGN_WEAK);
+    if *ALIGN_T == 0 || !pass(tx, ty) {
         return 0;
     }
     // distinct k-mers only: a tandem repeat (poly-A, satellite) repeats one target 31-mer many times
@@ -1198,7 +1201,7 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
         eprintln!("fbc {} {ax} {bx} {ay} {by}", x.name);
     }
     let ok = |t: u32, d: u32| !*ALIGN_DECOY || d <= t + *ALIGN_DM;
-    if ax.max(ay) >= *ALIGN_T && ax.min(ay) >= *ALIGN_T2 && ok(ax, bx) && ok(ay, by) { 2 } else { 0 }
+    if pass(ax, ay) && ok(ax, bx) && ok(ay, by) { 2 } else { 0 }
 }
 static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));
 static ALIGN_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(50));
@@ -1206,4 +1209,6 @@ static ALIGN_DECOY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crat
 static ALIGN_DM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(25));
 static FB_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_FB_DEBUG").is_ok());
 static ALIGN_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
+static ALIGN_STRONG: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_STRONG", "").ok().and_then(|v| v.parse().ok()).unwrap_or(115));
+static ALIGN_WEAK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_WEAK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
 static ALIGN_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));

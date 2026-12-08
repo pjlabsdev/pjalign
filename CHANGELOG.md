@@ -90,6 +90,13 @@
   (`PJALIGN_ALIGN_OCC`); they keep MAPQ 0. Whole-genome set, same run: 60.7 / 60.3 s -> 60.3 / 60.0 s;
   not aligned 585 -> 310 (minimap2 110), placed wrongly with MAPQ < 20 29 -> 35, correct with MAPQ >= 20
   1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set unchanged.
+- A mate with many differences (a variant-rich allele, few target 31-mers) is aligned with its pair
+  when the other mate lies nearly wholly in the targets: 115 distinct target 31-mers carry a mate with
+  40 (`PJALIGN_ALIGN_STRONG`, `PJALIGN_ALIGN_WEAK`; 0 = off). Whole-genome set, same run: 69.2 / 69.4 s
+  -> 66.4 / 66.0 s (within noise); not aligned 310 -> 282 (minimap2 110), correct with MAPQ >= 20
+  1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. Lowering the threshold
+  for both mates instead (40 / 20) gives 246 / 234 not aligned but costs 221 / 279 instead of 189 CPU-s,
+  not taken. BRCA1/2 set unchanged.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
