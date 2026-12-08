@@ -828,18 +828,41 @@ fn uword(k: u64) -> (usize, u64, u64) {
 }
 
 fn ubits_of(set: &AHashSet<u64>, targets: &[Vec<u8>]) -> Vec<u64> {
-    let mut v = zeroed_huge(1 << 22);
-    for &k in set {
-        let (w, u, _) = uword(k);
-        v[w] |= u;
-    }
-    for sq in targets {
-        kmers(sq, |k| {
+    use std::sync::atomic::Ordering::Relaxed;
+    // bits are OR-ed in, so the order does not matter: filled in parallel
+    let v = zeroed_huge_atomic(1 << 22);
+    let keys: Vec<u64> = set.iter().copied().collect();
+    keys.par_chunks(1 << 16).for_each(|c| {
+        for &k in c {
+            let (w, u, _) = uword(k);
+            v[w].fetch_or(u, Relaxed);
+        }
+    });
+    seq_pieces(targets).par_iter().for_each(|p| {
+        kmers(p, |k| {
             let (w, _, t) = uword(k);
-            v[w] |= t;
+            v[w].fetch_or(t, Relaxed);
         });
+    });
+    v.into_iter().map(|a| a.into_inner()).collect()
+}
+
+/// sequences cut into pieces of 1 Mb that overlap by K - 1, so that together they hold every 31-mer once
+fn seq_pieces(seqs: &[Vec<u8>]) -> Vec<&[u8]> {
+    const P: usize = 1 << 20;
+    let mut out = vec![];
+    for sq in seqs {
+        let mut a = 0;
+        while a < sq.len() {
+            let b = (a + P + K - 1).min(sq.len());
+            out.push(&sq[a..b]);
+            if b == sq.len() {
+                break;
+            }
+            a += P;
+        }
     }
-    v
+    out
 }
 
 pub struct Panel {
@@ -949,15 +972,15 @@ impl Panel {
         };
         let ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
         let dbits = if *ALIGN_T > 0 {
-            let mut v = zeroed_huge(1 << 23);
-            for sq in &idx.seqs[n_targets..] {
+            let v = zeroed_huge_atomic(1 << 23);
+            seq_pieces(&idx.seqs[n_targets..]).par_iter().for_each(|sq| {
                 kmers(sq, |k| {
                     for b in dbits_of(k) {
-                        v[b >> 6] |= 1 << (b & 63);
+                        v[b >> 6].fetch_or(1 << (b & 63), std::sync::atomic::Ordering::Relaxed);
                     }
                 });
-            }
-            v
+            });
+            v.into_iter().map(|a| a.into_inner()).collect()
         } else {
             vec![]
         };

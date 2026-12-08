@@ -125,6 +125,11 @@
 - Chaining writes the anchors of all sequences into one flat array per thread (counted first, then
   filled in sequence order) instead of one vector per sequence, and reuses the shifted anchors.
   Same output byte for byte; hard set, same run: 237 / 226 -> 217 / 215 CPU-s (anchors 12.0 -> 7.6 s).
+- Faster start, same output byte for byte: the k-mer index sorts its k-mers by their table hash
+  (a bijection, so runs and positions stay as before) and places the runs into the table in
+  parallel through a prefix maximum of the linear probing, long sequences are cut into 1 Mb pieces,
+  and the read filters are filled in parallel. Start before the first read on the hard set
+  7.7 -> about 4.5 s (index 6.6 -> 2-3.4 s); whole run, same run: 63.5 / 69.0 -> 62.1 / 65.4 s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
