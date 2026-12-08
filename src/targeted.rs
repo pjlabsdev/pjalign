@@ -1302,7 +1302,13 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
     // k-mers, as minimap2 aligns every read; it keeps a low MAPQ through the pair rule
     // a strong mate (nearly all its 31-mers in the targets, ALIGN_STRONG) carries a weak one down to
     // ALIGN_WEAK target 31-mers: a mate with many differences (a variant-rich HLA allele)
-    let pass = |a: u32, b: u32| (a.max(b) >= *ALIGN_T && a.min(b) >= *ALIGN_T2) || (*ALIGN_STRONG > 0 && a.max(b) >= *ALIGN_STRONG && a.min(b) >= *ALIGN_WEAK);
+    // or both mates together (ALIGN_SUM, each at least ALIGN_SUM_MIN): two mates of a paralog-rich stretch
+    // with variants each fall short alone
+    let pass = |a: u32, b: u32| {
+        (a.max(b) >= *ALIGN_T && a.min(b) >= *ALIGN_T2)
+            || (*ALIGN_STRONG > 0 && a.max(b) >= *ALIGN_STRONG && a.min(b) >= *ALIGN_WEAK)
+            || (*ALIGN_SUM > 0 && a + b >= *ALIGN_SUM && a.min(b) >= *ALIGN_SUM_MIN)
+    };
     if *ALIGN_T == 0 || !pass(tx, ty) {
         return 0;
     }
@@ -1323,6 +1329,8 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
     let near = |t: u32, d: u32| d <= t + *ALIGN_DM2;
     if *ALIGN_DM2 > *ALIGN_DM && near(ax, bx) && near(ay, by) { 3 } else { 0 }
 }
+static ALIGN_SUM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(130));
+static ALIGN_SUM_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(25));
 static ALIGN_DM2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
 static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));
 static ALIGN_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(50));

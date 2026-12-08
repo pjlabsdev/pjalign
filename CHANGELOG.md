@@ -140,6 +140,13 @@
 - Bases are coded by a table lookup everywhere (index, seeds, 61-mer test, decoy test). Same
   output byte for byte; hard set, same run: 224 / 200 -> 180 / 178 CPU-s, 68.5 / 61.1 -> 54.9 /
   54.2 s.
+- Pairs without unique 31-mers are also aligned (MAPQ 0, cheap pass) when both mates together have
+  130 target 31-mers and each at least 25 (`PJALIGN_ALIGN_SUM`, `PJALIGN_ALIGN_SUM_MIN`; 0 = off):
+  mates of paralog-rich MHC stretches with variants fell short of 60 one by one. Hard set, same
+  run: not aligned 113 -> 74 (minimap2 110; 120 gives 68 at more cost), correct with MAPQ >= 20
+  1,247,599 -> 1,247,599, confidently wrong 1 -> 1, from elsewhere with MAPQ >= 20 0 -> 0; CPU
+  194 -> 216 s. BRCA1/2 set unchanged. Rejected: the 61-mer test from 55 instead of 85 target
+  31-mers (4 reads from elsewhere with MAPQ >= 20).
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
