@@ -60,6 +60,8 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_ALIGN_T=n` | targeted mode: a pair without unique k-mers is still aligned (MAPQ 0) when one mate has at least n distinct 31-mers of the targets and the other `PJALIGN_ALIGN_T2` (default 60 and 60; 0 = off) |
 | `PJALIGN_ALIGN_STRONG=n`, `PJALIGN_ALIGN_WEAK=n` | for those pairs also: a mate with n (115) target 31-mers carries a mate with WEAK (40) (0 = off) |
 | `PJALIGN_ALIGN_SUM=n`, `PJALIGN_ALIGN_SUM_MIN=n` | for those pairs also: both mates together n (130) target 31-mers, each at least MIN (25) (0 = off) |
+| `PJALIGN_FB_NM=n` | the cheap pass leaves out a pair whose aligned mates all have n (5) or more differences (0 = off) |
+| `PJALIGN_FB_GONE=0`, `PJALIGN_FB_GONE_NM=n` | the cheap pass leaves out a pair that the genome test places outside the panel when its mates all have n (4) or more differences (0: keep it with MAPQ 0) |
 | `PJALIGN_PAIR_MQ=m` | a proper pair that beats the next pair by more than m (20) score points gets the MAPQ of that margin, even when each mate alone fits two copies (0 = off, as minimap2) |
 | `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |

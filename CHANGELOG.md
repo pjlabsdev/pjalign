@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The cheap pass for pairs without unique 31-mers leaves out pairs from copies the panel does not
+  hold: all aligned mates with 5 or more differences (`PJALIGN_FB_NM`), or 4 or more and placed
+  outside by the genome test (`PJALIGN_FB_GONE`, `PJALIGN_FB_GONE_NM`). Hard set: reads from
+  elsewhere placed into the regions with MAPQ < 20 51,047 -> 28,204 (minimap2 8), every other
+  number unchanged; BRCA1/2 set unchanged. Rejected because they cost reads of the regions: 4
+  differences (not aligned 74 -> 76), 3 (93), the genome test from 3 (79), 2 (95), 1 (134), alone (179).
 - Pair MAPQ: a proper pair that beats the next pair by more than 20 score points (about four
   differences) takes the MAPQ of that margin, even when each mate alone fits two copies equally
   (`PJALIGN_PAIR_MQ`, 0 = as minimap2). Hard set: correct with MAPQ >= 20 1,247,599 -> 1,247,788,

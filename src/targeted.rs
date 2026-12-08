@@ -635,6 +635,9 @@ pub fn mapq_of(s1: i32, s2: i32, h: &aln::Hit) -> u8 {
     if q == 0 && s1 > s2 { 1 } else { q }
 }
 
+static FB_GONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_GONE", "").map_or(true, |v| v != "0"));
+static FB_GONE_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_GONE_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
+static FB_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
 static PAIR_MQ: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIR_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static MQ_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_MQ_DEBUG").is_ok());
 static OLD_MAPQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ", "BRCA12_MAPQ").is_ok_and(|v| v == "old"));
@@ -783,7 +786,7 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         }
         if *MQ_DEBUG {
             let (ps, p2) = (pairs.first().map_or(0, |x| x.0), pairs.get(1).map_or(0, |x| x.0));
-            eprintln!("mqd\t{}\t{k}\t{}\t{s2}\t{:.0}\t{:.0}\t{}\t{}\t{}\t{ps}\t{p2}\t{}\t{q}\t{gone}", x.name, p.score, p.chain, p.sub, p.nm, paired.is_some(), pairs.len(), m[k].len());
+            eprintln!("mqd\t{}\t{k}\t{}\t{s2}\t{:.0}\t{:.0}\t{}\t{}\t{}\t{ps}\t{p2}\t{}\t{q}\t{gone}\t{}", x.name, p.score, p.chain, p.sub, p.nm, paired.is_some(), pairs.len(), m[k].len(), aln::ALIGN_CAP.get());
         }
         out[k].push(to_hit(p, qlen, targets, tids, q, false));
         // supplementary: hits on a part of the read the primary does not cover (split reads)
@@ -805,6 +808,16 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             }
             covered.push((h.q_st, h.q_en));
             out[k].push(to_hit(h, qlen, targets, tids, q.min(sq), true));
+        }
+    }
+    // a pair of the cheap pass (no unique 31-mers) that the genome test places outside the panel
+    // (PJALIGN_FB_GONE), or whose aligned mates all have FB_NM or more differences, is left out: it
+    // comes from a copy the panel does not hold, which minimap2 places there
+    if aln::ALIGN_CAP.get() > 0 {
+        let prim: Vec<&Hit> = out.iter().flatten().filter(|h| !h.supp).collect();
+        let all_nm = |n: i32| !prim.is_empty() && prim.iter().all(|h| h.nm >= n);
+        if (gone && *FB_GONE && all_nm(*FB_GONE_NM)) || (*FB_NM > 0 && all_nm(*FB_NM)) {
+            return (vec![], vec![]);
         }
     }
     if gone {
