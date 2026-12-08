@@ -645,8 +645,11 @@ impl Index {
     fn chain(&self, a: &[(u32, u32)]) -> Vec<(f32, Vec<(u32, u32)>)> {
         let k = self.opts.k as f32;
         let n = a.len();
-        let mut f = vec![0f32; n];
-        let mut p = vec![usize::MAX; n];
+        let (mut f, mut p, mut hv, mut used) = CHAIN_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        f.clear();
+        f.resize(n, 0f32);
+        p.clear();
+        p.resize(n, usize::MAX);
         for i in 0..n {
             f[i] = k;
             let (qi, ri) = (a[i].0 as i64, a[i].1 as i64);
@@ -687,8 +690,11 @@ impl Index {
         // a heap hands out only as many as the at most four chains need (the sort of all anchors
         // was 16 % of the alignment time on MHC reads). Scores are >= k > 0, so their bits order
         // like the numbers. Same chains as before.
-        let mut heap: std::collections::BinaryHeap<(u32, std::cmp::Reverse<usize>)> = (0..n).map(|i| (f[i].to_bits(), std::cmp::Reverse(i))).collect();
-        let mut used = vec![false; n];
+        hv.clear();
+        hv.extend((0..n).map(|i| (f[i].to_bits(), std::cmp::Reverse(i))));
+        let mut heap = std::collections::BinaryHeap::from(hv);
+        used.clear();
+        used.resize(n, false);
         let mut out = vec![];
         while let Some((_, std::cmp::Reverse(e))) = heap.pop() {
             if used[e] {
@@ -718,6 +724,7 @@ impl Index {
                 break;
             }
         }
+        CHAIN_BUF.with(|b| *b.borrow_mut() = (f, p, heap.into_vec(), used));
         out
     }
 
@@ -1260,6 +1267,9 @@ thread_local! {
     pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// upper limit for anchors per k-mer for this thread's current read (0 = none)
     pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// chain(): scores, predecessors, heap, used marks
+    #[allow(clippy::type_complexity)]
+    static CHAIN_BUF: std::cell::RefCell<(Vec<f32>, Vec<usize>, Vec<(u32, std::cmp::Reverse<usize>)>, Vec<bool>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
     static SEED_BUF: std::cell::RefCell<SeedBuf> = std::cell::RefCell::new(SeedBuf::default());
     static BID: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// chaining work arrays: flat anchors, buckets (sequence, count, write position), shifted anchors
