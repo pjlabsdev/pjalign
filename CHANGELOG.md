@@ -122,6 +122,9 @@
 - Extension DP keeps its work arrays per thread between calls instead of allocating about 18
   vectors per call (1.39 million calls on the hard set). Same output byte for byte; hard set CPU
   time 218 -> 212 s, DP time from the internal counter 49 -> 37 s.
+- Chaining writes the anchors of all sequences into one flat array per thread (counted first, then
+  filled in sequence order) instead of one vector per sequence, and reuses the shifted anchors.
+  Same output byte for byte; hard set, same run: 237 / 226 -> 217 / 215 CPU-s (anchors 12.0 -> 7.6 s).
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

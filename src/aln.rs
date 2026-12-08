@@ -427,10 +427,13 @@ impl Index {
         if bid.len() < ns {
             bid = vec![u32::MAX; ns];
         }
+        let (mut flat, mut bl, mut g) = CH_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
         for si in 0..2 {
-            // anchors per sequence: (r end, q end); k-mers come in query order, so each bucket is nearly sorted
-            let mut buckets: Vec<(u32, Vec<(u32, u32)>)> = vec![];
-            for &(i, st, n) in &hl[si] {
+            // anchors per sequence: (r end, q end), counted first and then written into one flat array
+            // bucket by bucket (sequence order); k-mers come in query order, so each bucket is nearly sorted
+            // bl: (sequence, count, write position) per bucket in order of first appearance
+            bl.clear();
+            for &(_, st, n) in &hl[si] {
                 let ps = &self.pos[st as usize..(st + n) as usize];
                 let mut a = 0;
                 while a < ps.len() {
@@ -442,32 +445,63 @@ impl Index {
                     if b - a <= self.opts.max_occ_seq && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
                         let mut x = bid[s as usize];
                         if x == u32::MAX {
-                            x = buckets.len() as u32;
+                            x = bl.len() as u32;
                             bid[s as usize] = x;
-                            buckets.push((s, Vec::with_capacity(hl[si].len())));
+                            bl.push((s, 0usize, 0usize));
                         }
-                        buckets[x as usize].1.extend(ps[a..b].iter().map(|&(_, p)| (p, i)));
+                        bl[x as usize].1 += b - a;
                     }
                     a = b;
                 }
             }
-            for (s, _) in &buckets {
-                bid[*s as usize] = u32::MAX;
+            // write positions in sequence order
+            let mut ord: Vec<u32> = (0..bl.len() as u32).collect();
+            ord.sort_unstable_by_key(|&x| bl[x as usize].0);
+            let mut tot = 0usize;
+            for &x in &ord {
+                bl[x as usize].2 = tot;
+                tot += bl[x as usize].1;
             }
-            buckets.sort_unstable_by_key(|b| b.0);
+            flat.clear();
+            flat.resize(tot, (0u32, 0u32));
+            for &(i, st, n) in &hl[si] {
+                let ps = &self.pos[st as usize..(st + n) as usize];
+                let mut a = 0;
+                while a < ps.len() {
+                    let mut b = a + 1;
+                    while b < ps.len() && ps[b].0 == ps[a].0 {
+                        b += 1;
+                    }
+                    let x = bid[ps[a].0 as usize];
+                    if x != u32::MAX && b - a <= self.opts.max_occ_seq {
+                        let w = &mut bl[x as usize].2;
+                        for &(_, p) in &ps[a..b] {
+                            flat[*w] = (p, i);
+                            *w += 1;
+                        }
+                    }
+                    a = b;
+                }
+            }
+            for &(s, _, _) in &bl {
+                bid[s as usize] = u32::MAX;
+            }
             part(2, &mut tm);
             // alleles of one gene give the same anchors, shifted by where the stretch starts in each
             // sequence: chaining depends only on distances, so the chains are computed once per shape
             let mut memo: AHashMap<Vec<(u32, u32)>, usize> = AHashMap::new();
             let mut shapes: Vec<Vec<(f32, Vec<(u32, u32)>)>> = vec![];
-            for (s, mut v) in buckets {
+            for &x in &ord {
+                let (s, c, e) = bl[x as usize];
                 // a chain scores at most k per anchor: too few anchors cannot reach min_chain
-                if ((v.len() * self.opts.k) as f32) < self.opts.min_chain {
+                if ((c * self.opts.k) as f32) < self.opts.min_chain {
                     continue;
                 }
+                let v = &mut flat[e - c..e];
                 v.sort_unstable();
                 let r0 = v[0].0;
-                let g: Vec<(u32, u32)> = v.iter().map(|x| (x.1, x.0 - r0)).collect();
+                g.clear();
+                g.extend(v.iter().map(|x| (x.1, x.0 - r0)));
                 if !self.opts.memo || *NO_MEMO {
                     for (sc, c) in self.chain(&g) {
                         out.push((sc, s as usize, si == 0, c.into_iter().map(|(a, b)| (a, b + r0)).collect()));
@@ -478,7 +512,7 @@ impl Index {
                     Some(&id) => id,
                     None => {
                         shapes.push(self.chain(&g));
-                        memo.insert(g, shapes.len() - 1);
+                        memo.insert(g.clone(), shapes.len() - 1);
                         shapes.len() - 1
                     }
                 };
@@ -489,6 +523,7 @@ impl Index {
             part(3, &mut tm);
         }
         BID.with(|b| *b.borrow_mut() = bid);
+        CH_BUF.with(|b| *b.borrow_mut() = (flat, bl, g));
         out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
         out
     }
@@ -1113,6 +1148,9 @@ thread_local! {
     /// upper limit for anchors per k-mer for this thread's current read (0 = none)
     pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BID: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// chaining work arrays: flat anchors, buckets (sequence, count, write position), shifted anchors
+    #[allow(clippy::type_complexity)]
+    static CH_BUF: std::cell::RefCell<(Vec<(u32, u32)>, Vec<(u32, usize, usize)>, Vec<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
     /// most chains aligned for this thread's current read (0 = the option)
     pub static ALIGN_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// sequences below this index are targets, the rest decoys (for ALIGN_CAP)
