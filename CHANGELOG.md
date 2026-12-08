@@ -134,6 +134,9 @@
   Same output byte for byte; hard set, same run: 216 / 236 -> 215 / 216 CPU-s (seeds 25 -> 18 s).
 - Chain DP: scores, predecessors, heap and marks are kept per thread. Same output byte for byte;
   hard set, same run: 222 / 225 -> 216 / 202 CPU-s (chain 14.7 -> 10.8 s).
+- Read filter: bases are coded by a table lookup and only the 31-mers are kept between the prefetch
+  and the test. Same output byte for byte; hard set, same run: 213.6 -> 197.6 CPU-s (second pair
+  of runs; the first pair 238 -> 196).
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

@@ -41,6 +41,41 @@ fn enc(c: u8) -> Option<u64> {
     }
 }
 
+/// base codes by table: 0-3 for ACGT (either case), 4 for anything else
+const ENC_LUT: [u8; 256] = {
+    let mut t = [4u8; 256];
+    t[b'A' as usize] = 0;
+    t[b'a' as usize] = 0;
+    t[b'C' as usize] = 1;
+    t[b'c' as usize] = 1;
+    t[b'G' as usize] = 2;
+    t[b'g' as usize] = 2;
+    t[b'T' as usize] = 3;
+    t[b't' as usize] = 3;
+    t
+};
+
+/// the same 31-mers as `kmers`, with a table lookup per base (the read filter's hot loop)
+#[inline]
+fn kmers_lut(s: &[u8], mut f: impl FnMut(u64)) {
+    let mask = (1u64 << (2 * K)) - 1;
+    let shift = 2 * (K - 1);
+    let (mut fw, mut rv, mut valid) = (0u64, 0u64, 0usize);
+    for &c in s {
+        let x = ENC_LUT[c as usize] as u64;
+        if x > 3 {
+            valid = 0;
+            continue;
+        }
+        fw = ((fw << 2) | x) & mask;
+        rv = (rv >> 2) | ((3 - x) << shift);
+        valid += 1;
+        if valid >= K {
+            f(fw.min(rv));
+        }
+    }
+}
+
 /// canonical 31-mers of a sequence (k-mers with N skipped)
 fn kmers(s: &[u8], mut f: impl FnMut(u64)) {
     let mask = (1u64 << (2 * K)) - 1;
@@ -1038,12 +1073,12 @@ impl Panel {
             SCREEN_BUF.with(|b| {
                 let mut b = b.borrow_mut();
                 b.clear();
-                kmers(s, |k| {
-                    let (i, u, tm) = uword(k);
-                    prefetch_word(&self.ubits, i);
-                    b.push((k, i, u, tm));
+                kmers_lut(s, |k| {
+                    prefetch_word(&self.ubits, uword(k).0);
+                    b.push(k);
                 });
-                for &(k, i, u, tm) in b.iter() {
+                for &k in b.iter() {
+                    let (i, u, tm) = uword(k);
                     let w = self.ubits[i];
                     if w & u == u && uniq.contains(&k) {
                         n += 1;
@@ -1303,7 +1338,7 @@ static ALIGN_STRONG: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crat
 static ALIGN_WEAK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_WEAK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
 static SCREEN_PREFETCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SCREEN_PREFETCH", "").map_or(true, |v| v != "0"));
 thread_local! {
-    static SCREEN_BUF: std::cell::RefCell<Vec<(u64, usize, u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SCREEN_BUF: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 #[inline]
 fn prefetch_word(v: &[u64], i: usize) {
