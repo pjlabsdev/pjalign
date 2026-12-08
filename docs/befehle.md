@@ -61,6 +61,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_ALIGN_STRONG=n`, `PJALIGN_ALIGN_WEAK=n` | for those pairs also: a mate with n (115) target 31-mers carries a mate with WEAK (40) (0 = off) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |
 | `PJALIGN_ALIGN_OCC=n`, `PJALIGN_ALIGN_CHAINS=n` | anchor hit limit (default 50) and most chains aligned (default 3) for those pairs; 0 = as for all pairs |
+| `PJALIGN_SCREEN_PREFETCH=0` | read filter without prefetching its filter words (same output) |
 | `PJALIGN_HUGE=0` | filters without 2 MB pages (default: asked for on Linux; same output) |
 | `PJALIGN_DECOY_KMERS=n` | targeted mode: a 1 kb window becomes a decoy with at least n paralog k-mers (default 20; 0.1.0: 30); new cache |
 | `PJALIGN_DECOY_COPIES=n` | targeted mode: k-mers with 2 to n copies in the genome count as paralog k-mers (default 20) |

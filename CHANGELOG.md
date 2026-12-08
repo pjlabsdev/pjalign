@@ -97,6 +97,9 @@
   1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. Lowering the threshold
   for both mates instead (40 / 20) gives 246 / 234 not aligned but costs 221 / 279 instead of 189 CPU-s,
   not taken. BRCA1/2 set unchanged.
+- Read filter: the filter words of all 31-mers of a read are prefetched before they are read
+  (`PJALIGN_SCREEN_PREFETCH=0`: scan as before). Same output byte for byte. Whole-genome set, same
+  run: 73.6 / 71.9 s -> 65.7 / 67.0 s, 226 / 235 -> 211 / 217 CPU-s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

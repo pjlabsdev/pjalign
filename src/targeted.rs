@@ -976,6 +976,30 @@ impl Panel {
     fn screen_read(&self, s: &[u8]) -> (bool, u32) {
         let Some(uniq) = &self.unique else { return (true, 0) };
         let (mut n, mut t) = (0, 0u32);
+        if *SCREEN_PREFETCH {
+            // all filter words of the read are requested from memory side by side before they are read
+            // (one cache miss per 31-mer otherwise waits in turn); same answer as the scan below
+            SCREEN_BUF.with(|b| {
+                let mut b = b.borrow_mut();
+                b.clear();
+                kmers(s, |k| {
+                    let (i, u, tm) = uword(k);
+                    prefetch_word(&self.ubits, i);
+                    b.push((k, i, u, tm));
+                });
+                for &(k, i, u, tm) in b.iter() {
+                    let w = self.ubits[i];
+                    if w & u == u && uniq.contains(&k) {
+                        n += 1;
+                    }
+                    t += (w & tm != 0) as u32;
+                    if n >= 2 {
+                        break;
+                    }
+                }
+            });
+            return (n >= 2, t);
+        }
         kmers_while(s, |k| {
             let (i, u, tm) = uword(k);
             let w = self.ubits[i];
@@ -1211,4 +1235,18 @@ static FB_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::en
 static ALIGN_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
 static ALIGN_STRONG: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_STRONG", "").ok().and_then(|v| v.parse().ok()).unwrap_or(115));
 static ALIGN_WEAK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_WEAK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+static SCREEN_PREFETCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SCREEN_PREFETCH", "").map_or(true, |v| v != "0"));
+thread_local! {
+    static SCREEN_BUF: std::cell::RefCell<Vec<(u64, usize, u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[inline]
+fn prefetch_word(v: &[u64], i: usize) {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+        _mm_prefetch(v.as_ptr().add(i) as *const i8, _MM_HINT_T0);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (v, i);
+}
 static ALIGN_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
