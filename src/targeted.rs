@@ -31,14 +31,10 @@ pub struct Target {
     pub seq: Vec<u8>,
 }
 
+#[inline]
 fn enc(c: u8) -> Option<u64> {
-    match c {
-        b'A' | b'a' => Some(0),
-        b'C' | b'c' => Some(1),
-        b'G' | b'g' => Some(2),
-        b'T' | b't' => Some(3),
-        _ => None,
-    }
+    let x = ENC_LUT[c as usize];
+    if x > 3 { None } else { Some(x as u64) }
 }
 
 /// base codes by table: 0-3 for ACGT (either case), 4 for anything else

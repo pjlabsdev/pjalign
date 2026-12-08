@@ -137,6 +137,9 @@
 - Read filter: bases are coded by a table lookup and only the 31-mers are kept between the prefetch
   and the test. Same output byte for byte; hard set, same run: 213.6 -> 197.6 CPU-s (second pair
   of runs; the first pair 238 -> 196).
+- Bases are coded by a table lookup everywhere (index, seeds, 61-mer test, decoy test). Same
+  output byte for byte; hard set, same run: 224 / 200 -> 180 / 178 CPU-s, 68.5 / 61.1 -> 54.9 /
+  54.2 s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

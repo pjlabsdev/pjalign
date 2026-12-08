@@ -178,14 +178,21 @@ pub fn revcomp(s: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+#[inline]
 fn code(c: u8) -> u8 {
-    match c {
-        b'A' | b'a' => 0,
-        b'C' | b'c' => 1,
-        b'G' | b'g' => 2,
-        b'T' | b't' => 3,
-        _ => 4,
-    }
+    const T: [u8; 256] = {
+        let mut t = [4u8; 256];
+        t[b'A' as usize] = 0;
+        t[b'a' as usize] = 0;
+        t[b'C' as usize] = 1;
+        t[b'c' as usize] = 1;
+        t[b'G' as usize] = 2;
+        t[b'g' as usize] = 2;
+        t[b'T' as usize] = 3;
+        t[b't' as usize] = 3;
+        t
+    };
+    T[c as usize]
 }
 
 /// invertible integer hash (Thomas Wang), orders k-mers for minimizers without favouring low-complexity ones
