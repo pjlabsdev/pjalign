@@ -119,6 +119,9 @@
   33 kB memset per read and strand), and buckets with too few anchors to reach the minimal chain
   score are skipped. Same output byte for byte. Whole-genome set, same run: 248 / 251 -> 241 / 235
   CPU-s (chaining 22.7 -> 16.7 CPU-s).
+- Extension DP keeps its work arrays per thread between calls instead of allocating about 18
+  vectors per call (1.39 million calls on the hard set). Same output byte for byte; hard set CPU
+  time 218 -> 212 s, DP time from the internal counter 49 -> 37 s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

@@ -1500,42 +1500,102 @@ unsafe fn dp_ext_ad_avx2(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, ful
     dp_ext_ad_impl(q, r, sc, n, m, full, w, ext)
 }
 
+/// per-thread work arrays of the anti-diagonal DP, kept between calls
+#[derive(Default)]
+struct AdBuf {
+    rlo: Vec<usize>,
+    rhi: Vec<usize>,
+    rrev: Vec<u8>,
+    h0: Vec<i32>,
+    h1: Vec<i32>,
+    h2: Vec<i32>,
+    ea: Vec<i32>,
+    eb: Vec<i32>,
+    fa_p: Vec<i32>,
+    fb_p: Vec<i32>,
+    fa_c: Vec<i32>,
+    fb_c: Vec<i32>,
+    rmax: Vec<i32>,
+    rarg: Vec<usize>,
+    tb: Vec<u8>,
+    toff: Vec<usize>,
+    tlo: Vec<usize>,
+    ops: Vec<(u8, u32)>,
+}
+
+thread_local! {
+    static AD_BUF: std::cell::Cell<AdBuf> = std::cell::Cell::new(AdBuf::default());
+}
+
 #[inline(always)]
 fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
     // rows that exist and their band, as in dp_in
     let nrow = if ext { n.min(m + w as usize) } else { n };
-    let (rlo, rhi): (Vec<usize>, Vec<usize>) = (0..=nrow)
-        .map(|i| {
-            if full {
-                return (0, m);
-            }
-            let c = if ext { i as i64 } else { (i as i64 * m as i64) / n.max(1) as i64 };
-            ((c - w).max(0) as usize, ((c + w).min(m as i64)) as usize)
-        })
-        .unzip();
+    let mut bf = AD_BUF.with(|c| c.take());
+    let mut rlo = std::mem::take(&mut bf.rlo);
+    let mut rhi = std::mem::take(&mut bf.rhi);
+    rlo.clear();
+    rhi.clear();
+    for i in 0..=nrow {
+        if full {
+            rlo.push(0);
+            rhi.push(m);
+            continue;
+        }
+        let c = if ext { i as i64 } else { (i as i64 * m as i64) / n.max(1) as i64 };
+        rlo.push((c - w).max(0) as usize);
+        rhi.push(((c + w).min(m as i64)) as usize);
+    }
     let row_hi = |i: usize| rhi[i];
     // the rows of anti-diagonal t are those with i + lo(i) <= t <= i + hi(i); both bounds grow with t
     let (mut pa, mut pb) = (0usize, 0usize);
     let (oe1, oe2, e_1, e_2) = (sc.q + sc.e, sc.q2 + sc.e2, sc.e, sc.e2);
     let (sa, sb) = (sc.a, -sc.b);
-    let rrev: Vec<u8> = r.iter().rev().copied().collect();
+    let mut rrev = std::mem::take(&mut bf.rrev);
+    rrev.clear();
+    rrev.extend(r.iter().rev().copied());
     // arrays indexed by i + 1 (index 0 is the neighbour of row 0)
     let sz = nrow + 3;
-    let mut h0 = vec![NEG; sz];
-    let mut h1 = vec![NEG; sz];
-    let mut h2 = vec![NEG; sz];
-    let mut ea = vec![NEG; sz];
-    let mut eb = vec![NEG; sz];
-    let mut fa_p = vec![NEG; sz];
-    let mut fb_p = vec![NEG; sz];
-    let mut fa_c = vec![NEG; sz];
-    let mut fb_c = vec![NEG; sz];
+    let mut h0 = std::mem::take(&mut bf.h0);
+    h0.clear();
+    h0.resize(sz, NEG);
+    let mut h1 = std::mem::take(&mut bf.h1);
+    h1.clear();
+    h1.resize(sz, NEG);
+    let mut h2 = std::mem::take(&mut bf.h2);
+    h2.clear();
+    h2.resize(sz, NEG);
+    let mut ea = std::mem::take(&mut bf.ea);
+    ea.clear();
+    ea.resize(sz, NEG);
+    let mut eb = std::mem::take(&mut bf.eb);
+    eb.clear();
+    eb.resize(sz, NEG);
+    let mut fa_p = std::mem::take(&mut bf.fa_p);
+    fa_p.clear();
+    fa_p.resize(sz, NEG);
+    let mut fb_p = std::mem::take(&mut bf.fb_p);
+    fb_p.clear();
+    fb_p.resize(sz, NEG);
+    let mut fa_c = std::mem::take(&mut bf.fa_c);
+    fa_c.clear();
+    fa_c.resize(sz, NEG);
+    let mut fb_c = std::mem::take(&mut bf.fb_c);
+    fb_c.clear();
+    fb_c.resize(sz, NEG);
     // per row: best h and its first column
-    let mut rmax = vec![NEG; nrow + 1];
-    let mut rarg = vec![0usize; nrow + 1];
-    let mut tb: Vec<u8> = Vec::with_capacity((nrow + 1) * (2 * w.max(0) as usize + 2).min(m + 1));
-    let mut toff: Vec<usize> = vec![];
-    let mut tlo: Vec<usize> = vec![];
+    let mut rmax = std::mem::take(&mut bf.rmax);
+    rmax.clear();
+    rmax.resize(nrow + 1, NEG);
+    let mut rarg = std::mem::take(&mut bf.rarg);
+    rarg.clear();
+    rarg.resize(nrow + 1, 0);
+    let mut tb = std::mem::take(&mut bf.tb);
+    tb.clear();
+    let mut toff = std::mem::take(&mut bf.toff);
+    toff.clear();
+    let mut tlo = std::mem::take(&mut bf.tlo);
+    tlo.clear();
     let (mut best, mut bi, mut bj) = (0i32, 0usize, 0usize);
     let mut rbest = 0i32;
     let mut next_row = 0usize; // first row not yet summarised
@@ -1708,7 +1768,8 @@ fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool
         h1[n + 1]
     };
     // traceback over the anti-diagonal layout
-    let mut ops: Vec<(u8, u32)> = vec![];
+    let mut ops = std::mem::take(&mut bf.ops);
+    ops.clear();
     let (mut i, mut j) = (bi, bj);
     let mut state = 0u8;
     while i > 0 || j > 0 {
@@ -1743,9 +1804,28 @@ fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool
     }
     ops.reverse();
     let mut out: Vec<(u8, u32)> = vec![];
-    for (op, l) in ops {
+    for &(op, l) in ops.iter() {
         push(&mut out, op, l);
     }
+    bf.rlo = rlo;
+    bf.rhi = rhi;
+    bf.rrev = rrev;
+    bf.h0 = h0;
+    bf.h1 = h1;
+    bf.h2 = h2;
+    bf.ea = ea;
+    bf.eb = eb;
+    bf.fa_p = fa_p;
+    bf.fb_p = fb_p;
+    bf.fa_c = fa_c;
+    bf.fb_c = fb_c;
+    bf.rmax = rmax;
+    bf.rarg = rarg;
+    bf.tb = tb;
+    bf.toff = toff;
+    bf.tlo = tlo;
+    bf.ops = ops;
+    AD_BUF.with(|c| c.set(bf));
     (score, bi, bj, out)
 }
 
