@@ -1171,10 +1171,10 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
             .map(|(x, y)| match self_screen(panel, x, y) {
                 0 => None,
                 1 => Some(panel.align_pair(x, y)),
-                _ => {
+                v => {
                     // a pair without unique k-mers ends with MAPQ 0: a cheap placement is enough
-                    aln::OCC_CAP.set(*ALIGN_OCC);
-                    aln::ALIGN_CAP.set(*ALIGN_CHAINS);
+                    aln::OCC_CAP.set(if v == 3 { *ALIGN_OCC2 } else { *ALIGN_OCC });
+                    aln::ALIGN_CAP.set(if v == 3 { 1 } else { *ALIGN_CHAINS });
                     aln::CAP_TARGETS.set(panel.n_targets);
                     let r = panel.align_pair(x, y);
                     aln::OCC_CAP.set(0);
@@ -1229,8 +1229,17 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
         eprintln!("fbc {} {ax} {bx} {ay} {by}", x.name);
     }
     let ok = |t: u32, d: u32| !*ALIGN_DECOY || d <= t + *ALIGN_DM;
-    if pass(ax, ay) && ok(ax, bx) && ok(ay, by) { 2 } else { 0 }
+    if !pass(ax, ay) {
+        return 0;
+    }
+    if ok(ax, bx) && ok(ay, by) {
+        return 2;
+    }
+    // nearer to a decoy: still placed, but with a single target chain (ALIGN_DM2 more decoy 31-mers)
+    let near = |t: u32, d: u32| d <= t + *ALIGN_DM2;
+    if *ALIGN_DM2 > *ALIGN_DM && near(ax, bx) && near(ay, by) { 3 } else { 0 }
 }
+static ALIGN_DM2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
 static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));
 static ALIGN_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(50));
 static ALIGN_DECOY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DECOY", "").map_or(true, |v| v != "0"));
@@ -1253,4 +1262,5 @@ fn prefetch_word(v: &[u64], i: usize) {
     #[cfg(not(target_arch = "x86_64"))]
     let _ = (v, i);
 }
+static ALIGN_OCC2: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static ALIGN_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));

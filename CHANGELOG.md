@@ -105,6 +105,12 @@
   took all three places. Whole-genome set, same run: 231 / 232 -> 240 / 234 CPU-s; not aligned
   282 -> 248 (minimap2 110), placed wrongly with MAPQ < 20 35 -> 34, correct with MAPQ >= 20
   1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set unchanged.
+- Pairs of the targets whose 31-mers lie more in a decoy than in the targets (25 to 60 more,
+  `PJALIGN_ALIGN_DM2`, 0 = off) are placed as well, with a single target chain and 20 anchor hits per
+  k-mer (`PJALIGN_ALIGN_OCC2`); MAPQ 0. Whole-genome set, same run: 242 / 230 -> 255 / 252 CPU-s;
+  not aligned 248 -> 113 (minimap2 110), placed wrongly with MAPQ < 20 34 -> 40, correct with
+  MAPQ >= 20 1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set
+  unchanged.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
