@@ -130,6 +130,8 @@
   parallel through a prefix maximum of the linear probing, long sequences are cut into 1 Mb pieces,
   and the read filters are filled in parallel. Start before the first read on the hard set
   7.7 -> about 4.5 s (index 6.6 -> 2-3.4 s); whole run, same run: 63.5 / 69.0 -> 62.1 / 65.4 s.
+- Seeds: the reverse complement, minimizer queue and k-mer lists of a read are kept per thread.
+  Same output byte for byte; hard set, same run: 216 / 236 -> 215 / 216 CPU-s (seeds 25 -> 18 s).
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

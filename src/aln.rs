@@ -217,6 +217,16 @@ fn kmers(s: &[u8], k: usize, mut f: impl FnMut(u64, usize)) {
     }
 }
 
+/// seed work arrays of chains(), kept per thread
+#[derive(Default)]
+struct SeedBuf {
+    rc: Vec<u8>,
+    hl: [Vec<(u32, u32, u32)>; 2],
+    sel: Vec<(u64, usize)>,
+    km: Vec<(u64, u64, usize)>,
+    dq: std::collections::VecDeque<usize>,
+}
+
 const KT_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// multiplicative inverse of KT_MUL modulo 2^64 (Newton iteration), to get k-mers back from hashes
@@ -414,12 +424,27 @@ impl Index {
         let ns = self.seqs.len();
         let mut out = vec![];
         let mut tm = if *STAT_ON { Some(std::time::Instant::now()) } else { None };
-        let rc = revcomp(q);
+        // work arrays kept per thread between reads
+        let mut sb = SEED_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        let mut rc = std::mem::take(&mut sb.rc);
+        rc.clear();
+        rc.extend(q.iter().rev().map(|&c| match c {
+            b'A' | b'a' => b'T',
+            b'C' | b'c' => b'G',
+            b'G' | b'g' => b'C',
+            b'T' | b't' => b'A',
+            _ => b'N',
+        }));
         // k-mer hits per strand: (query end, start in pos, count)
-        let mut hl: [Vec<(u32, u32, u32)>; 2] = [vec![], vec![]];
+        let mut hl = std::mem::take(&mut sb.hl);
+        hl[0].clear();
+        hl[1].clear();
+        let mut sel = std::mem::take(&mut sb.sel);
+        let mut km = std::mem::take(&mut sb.km);
+        let mut dq = std::mem::take(&mut sb.dq);
         for (si, qs) in [q, rc.as_slice()].into_iter().enumerate() {
             let stride = self.opts.stride.max(1);
-            let mut sel: Vec<(u64, usize)> = Vec::with_capacity(qs.len());
+            sel.clear();
             let mut look = |v: u64, i: usize| {
                 if let Some((st, n)) = self.map.get(v) {
                     if (n as usize) <= occ_limit(self.opts.max_occ) {
@@ -430,13 +455,13 @@ impl Index {
                 }
             };
             if win > 1 {
-                let mut km: Vec<(u64, u64, usize)> = vec![];
+                km.clear();
                 kmers(qs, k, |v, i| km.push((hash64(v), v, i)));
                 // the first smallest hash of each window of `win` k-mers, with a monotone queue
                 // (the earliest of equal hashes stays in front, as a scan from the left finds it)
                 let w = win;
                 let nwin = km.len().saturating_sub(w - 1).max(1.min(km.len()));
-                let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(w + 1);
+                dq.clear();
                 let mut last = usize::MAX;
                 let mut next = 0;
                 for s in 0..nwin {
@@ -606,6 +631,12 @@ impl Index {
         }
         BID.with(|b| *b.borrow_mut() = bid);
         CH_BUF.with(|b| *b.borrow_mut() = (flat, bl, g));
+        sb.rc = rc;
+        sb.hl = hl;
+        sb.sel = sel;
+        sb.km = km;
+        sb.dq = dq;
+        SEED_BUF.with(|b| *b.borrow_mut() = sb);
         out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
         out
     }
@@ -1229,6 +1260,7 @@ thread_local! {
     pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// upper limit for anchors per k-mer for this thread's current read (0 = none)
     pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SEED_BUF: std::cell::RefCell<SeedBuf> = std::cell::RefCell::new(SeedBuf::default());
     static BID: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// chaining work arrays: flat anchors, buckets (sequence, count, write position), shifted anchors
     #[allow(clippy::type_complexity)]
