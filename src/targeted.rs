@@ -1175,6 +1175,7 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                     // a pair without unique k-mers ends with MAPQ 0: a cheap placement is enough
                     aln::OCC_CAP.set(*ALIGN_OCC);
                     aln::ALIGN_CAP.set(*ALIGN_CHAINS);
+                    aln::CAP_TARGETS.set(panel.n_targets);
                     let r = panel.align_pair(x, y);
                     aln::OCC_CAP.set(0);
                     aln::ALIGN_CAP.set(0);

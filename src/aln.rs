@@ -588,6 +588,7 @@ impl Index {
             best
         };
         let mut per: AHashMap<u32, usize> = AHashMap::new();
+        let mut taken = (0usize, 0usize);
         let mut cache: AHashMap<Vec<u8>, (usize, Option<Hit>)> = AHashMap::new();
         let mut hits: Vec<Hit> = ch
             .iter()
@@ -600,7 +601,18 @@ impl Index {
                 *n += 1;
                 *n <= 4 * self.opts.per_group
             })
-            .take(match ALIGN_CAP.get() { 0 => self.opts.max_align, c => c.min(self.opts.max_align) })
+            .take(self.opts.max_align)
+            // a cheap pass (ALIGN_CAP) aligns at most that many chains on the targets (sequences below
+            // CAP_TARGETS) and one on the rest (decoys): a read of a paralog has its best chains there
+            .filter(|c| {
+                let cap = ALIGN_CAP.get();
+                if cap == 0 {
+                    return true;
+                }
+                let slot = if c.1 < CAP_TARGETS.get() { &mut taken.0 } else { &mut taken.1 };
+                *slot += 1;
+                if c.1 < CAP_TARGETS.get() { *slot <= cap } else { *slot <= 1 }
+            })
             .filter_map(|(csc, s, fwd, c)| {
                 let qs = if *fwd { q.as_slice() } else { rc.as_slice() };
                 let r = &self.seqs[*s];
@@ -1078,6 +1090,8 @@ thread_local! {
     pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// most chains aligned for this thread's current read (0 = the option)
     pub static ALIGN_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// sequences below this index are targets, the rest decoys (for ALIGN_CAP)
+    pub static CAP_TARGETS: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

@@ -100,6 +100,11 @@
 - Read filter: the filter words of all 31-mers of a read are prefetched before they are read
   (`PJALIGN_SCREEN_PREFETCH=0`: scan as before). Same output byte for byte. Whole-genome set, same
   run: 73.6 / 71.9 s -> 65.7 / 67.0 s, 226 / 235 -> 211 / 217 CPU-s.
+- The cheap pass for pairs without unique k-mers counts its chain limit (3) on the targets only and
+  aligns at most one chain on the decoys: the best chains of a paralog read often lie on decoys and
+  took all three places. Whole-genome set, same run: 231 / 232 -> 240 / 234 CPU-s; not aligned
+  282 -> 248 (minimap2 110), placed wrongly with MAPQ < 20 35 -> 34, correct with MAPQ >= 20
+  1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set unchanged.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
