@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pair MAPQ: a proper pair that beats the next pair by more than 20 score points (about four
+  differences) takes the MAPQ of that margin, even when each mate alone fits two copies equally
+  (`PJALIGN_PAIR_MQ`, 0 = as minimap2). Hard set: correct with MAPQ >= 20 1,247,599 -> 1,247,788,
+  confidently wrong 1 -> 1, from elsewhere with MAPQ >= 20 0 -> 0; BRCA1/2 set unchanged. Without
+  the minimum margin +1,010 correct but 3 more confidently wrong (LPA KIV-2 pairs whose true copy
+  scores 10-20 points lower through sequencing errors) and 1 more from elsewhere. 30: +101.
+  `PJALIGN_MQ_DEBUG` prints the scores behind each MAPQ.
 - MAPQ through the pair: a read without genome-unique 31-mers of its own (inside a repeat of the
   gene) keeps its pair MAPQ when it forms a proper pair with a fully aligned mate that has them, as
   minimap2 decides through the pair. Simulated chr13 + chr17, BRCA1/2 (45,326 reads): correct with

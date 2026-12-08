@@ -60,6 +60,8 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_ALIGN_T=n` | targeted mode: a pair without unique k-mers is still aligned (MAPQ 0) when one mate has at least n distinct 31-mers of the targets and the other `PJALIGN_ALIGN_T2` (default 60 and 60; 0 = off) |
 | `PJALIGN_ALIGN_STRONG=n`, `PJALIGN_ALIGN_WEAK=n` | for those pairs also: a mate with n (115) target 31-mers carries a mate with WEAK (40) (0 = off) |
 | `PJALIGN_ALIGN_SUM=n`, `PJALIGN_ALIGN_SUM_MIN=n` | for those pairs also: both mates together n (130) target 31-mers, each at least MIN (25) (0 = off) |
+| `PJALIGN_PAIR_MQ=m` | a proper pair that beats the next pair by more than m (20) score points gets the MAPQ of that margin, even when each mate alone fits two copies (0 = off, as minimap2) |
+| `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |
 | `PJALIGN_ALIGN_DM2=n`, `PJALIGN_ALIGN_OCC2=n` | pairs up to n (60) more decoy than target 31-mers are still placed, with one target chain and OCC2 (20) hits per k-mer (0 = off) |
 | `PJALIGN_ALIGN_OCC=n`, `PJALIGN_ALIGN_CHAINS=n` | anchor hit limit (default 50) and most chains aligned (default 3) for those pairs; 0 = as for all pairs |

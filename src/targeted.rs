@@ -635,6 +635,8 @@ pub fn mapq_of(s1: i32, s2: i32, h: &aln::Hit) -> u8 {
     if q == 0 && s1 > s2 { 1 } else { q }
 }
 
+static PAIR_MQ: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIR_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+static MQ_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_MQ_DEBUG").is_ok());
 static OLD_MAPQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ", "BRCA12_MAPQ").is_ok_and(|v| v == "old"));
 static OLD_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "old"));
 static NO_SUBC: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SUBC", "BRCA12_SUBC").is_ok_and(|v| v == "0"));
@@ -748,7 +750,10 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             if pairs.len() > 1 {
                 let n_sub = pairs.iter().filter(|x| x.0 + 2 * 2 >= ps).count().max(1) as f64;
                 let alt = 6.02 * (ps - pairs[1].0) as f64 / 2.0 - 4.343 * n_sub.ln();
-                pe = pe.min(alt);
+                // PJALIGN_PAIR_MQ=m: a pair that beats the next pair by more than m decides by that margin,
+                // also when each mate alone fits two copies equally (the mates together span the sites
+                // that differ)
+                pe = if *PAIR_MQ > 0 && ps - pairs[1].0 > *PAIR_MQ { alt.min(60.0) } else { pe.min(alt) };
             }
             let lift = |q: u8| {
                 let q = if (q as f64) < pe { (0.2 * q as f64 + 0.8 * pe + 0.499) as u8 } else { q };
@@ -775,6 +780,10 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         }
         if q >= 20 && from_elsewhere(idx, p, qs[k]) {
             gone = true;
+        }
+        if *MQ_DEBUG {
+            let (ps, p2) = (pairs.first().map_or(0, |x| x.0), pairs.get(1).map_or(0, |x| x.0));
+            eprintln!("mqd\t{}\t{k}\t{}\t{s2}\t{:.0}\t{:.0}\t{}\t{}\t{}\t{ps}\t{p2}\t{}\t{q}\t{gone}", x.name, p.score, p.chain, p.sub, p.nm, paired.is_some(), pairs.len(), m[k].len());
         }
         out[k].push(to_hit(p, qlen, targets, tids, q, false));
         // supplementary: hits on a part of the read the primary does not cover (split reads)
