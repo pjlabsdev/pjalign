@@ -421,7 +421,12 @@ impl Index {
             None
         };
         part(1, &mut tm);
-        let mut bid = vec![u32::MAX; ns];
+        // bucket index per sequence, kept per thread (8,000 decoys: a fresh table per read was a
+        // memset of 33 kB per call)
+        let mut bid = BID.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        if bid.len() < ns {
+            bid = vec![u32::MAX; ns];
+        }
         for si in 0..2 {
             // anchors per sequence: (r end, q end); k-mers come in query order, so each bucket is nearly sorted
             let mut buckets: Vec<(u32, Vec<(u32, u32)>)> = vec![];
@@ -456,6 +461,10 @@ impl Index {
             let mut memo: AHashMap<Vec<(u32, u32)>, usize> = AHashMap::new();
             let mut shapes: Vec<Vec<(f32, Vec<(u32, u32)>)>> = vec![];
             for (s, mut v) in buckets {
+                // a chain scores at most k per anchor: too few anchors cannot reach min_chain
+                if ((v.len() * self.opts.k) as f32) < self.opts.min_chain {
+                    continue;
+                }
                 v.sort_unstable();
                 let r0 = v[0].0;
                 let g: Vec<(u32, u32)> = v.iter().map(|x| (x.1, x.0 - r0)).collect();
@@ -479,6 +488,7 @@ impl Index {
             }
             part(3, &mut tm);
         }
+        BID.with(|b| *b.borrow_mut() = bid);
         out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
         out
     }
@@ -1102,6 +1112,7 @@ thread_local! {
     pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// upper limit for anchors per k-mer for this thread's current read (0 = none)
     pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BID: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// most chains aligned for this thread's current read (0 = the option)
     pub static ALIGN_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// sequences below this index are targets, the rest decoys (for ALIGN_CAP)

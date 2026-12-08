@@ -115,6 +115,10 @@
   instead of read (`PJALIGN_BLOOM_MAP=0`: read), the k-mers of the panel index are collected in
   parallel, and SAM records are sorted and formatted in parallel. One pair: 10.3 / 12.4 s -> 4.5 /
   5.1 s. Whole-genome set, same run: 76.2 / 71.8 s -> 63.4 / 65.8 s, 239 / 233 -> 215 / 223 CPU-s.
+- Chaining: the bucket table per sequence is kept per thread (with 8,000 decoys a fresh one was a
+  33 kB memset per read and strand), and buckets with too few anchors to reach the minimal chain
+  score are skipped. Same output byte for byte. Whole-genome set, same run: 248 / 251 -> 241 / 235
+  CPU-s (chaining 22.7 -> 16.7 CPU-s).
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
