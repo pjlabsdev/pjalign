@@ -42,6 +42,33 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 
 | switch | effect |
 |---|---|
+| `PJALIGN_PAIRUNIQ=0` | a read without genome-unique 31-mers always gets MAPQ 0, even with a unique mate (0.1.0) |
+| `PJALIGN_MAPQ2=0` | MAPQ with the earlier linear formula instead of the one of minimap2 |
+| `PJALIGN_COMPLETE=0` | read filter with genome-unique 31-mers only |
+| `PJALIGN_CHAIN_RATIO=x` | targeted mode: align chains of at least x times the best chain score (default 0.5; 0 = all) |
+| `PJALIGN_MAX_OCC=n` | targeted mode: k-mers with more than n hits in the panel give no anchors (default 50; 0.1.0: 5000) |
+| `PJALIGN_OCC_RETRY=n` | targeted mode: a pair with a mate of MAPQ >= 20 and n or more differences is aligned again without the anchor limit (default 3; 0 = off) |
+| `PJALIGN_OCC_RETRY_MAX=n` | targeted mode: hit limit for that second alignment (default 150) |
+| `PJALIGN_WIN=n` | targeted mode: look reads up with minimizers of n consecutive 21-mers (default 11; 0 = every 21-mer) |
+| `PJALIGN_FULL=x` | targeted mode: seed again with every 21-mer when the best chain covers less than x of the read (default 0 = never) |
+| `PJALIGN_ELSEWHERE=0` | targeted mode: no test against the rest of the genome (default on: a read placed with MAPQ >= 20 whose 61-mers around its differences occur exactly elsewhere in the genome gets MAPQ 0, with its mate); needs `REF.pjalign-kmers.bloom61` (2 GB, built once) |
+| `PJALIGN_ELSEWHERE_NM=n` | that test only for reads with at least n differences (default 2: a single difference is mostly a sequencing error, and in an Alu or L1 some other copy has it) |
+| `PJALIGN_ELSEWHERE_PCT=p`, `PJALIGN_ELSEWHERE_MIN=n`, `PJALIGN_ELSEWHERE_K=k` | share of those 61-mers that must occur elsewhere (default 95), their least number (12), k-mer length (61) |
+| `PJALIGN_ELSEWHERE_MARGIN=n`, `PJALIGN_ELSEWHERE_MIN2=n` | second rule of that test: at least MIN2 (20) of the read's 61-mers outside the panel and n (30) more than at its place (0 = off) |
+| `PJALIGN_U61=0` | targeted mode: read filter without 61-mers (default on: a read also passes with at least 5 61-mers that occur in the targets and nowhere else in the genome) |
+| `PJALIGN_U61_MIN=n`, `PJALIGN_U61_T=n` | number of such 61-mers (default 5); 31-mers of the read in the targets before the test (default 85) |
+| `PJALIGN_ALIGN_T=n` | targeted mode: a pair without unique k-mers is still aligned (MAPQ 0) when one mate has at least n distinct 31-mers of the targets and the other `PJALIGN_ALIGN_T2` (default 60 and 60; 0 = off) |
+| `PJALIGN_ALIGN_STRONG=n`, `PJALIGN_ALIGN_WEAK=n` | for those pairs also: a mate with n (115) target 31-mers carries a mate with WEAK (40) (0 = off) |
+| `PJALIGN_ALIGN_SUM=n`, `PJALIGN_ALIGN_SUM_MIN=n` | for those pairs also: both mates together n (130) target 31-mers, each at least MIN (25) (0 = off) |
+| `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |
+| `PJALIGN_ALIGN_DM2=n`, `PJALIGN_ALIGN_OCC2=n` | pairs up to n (60) more decoy than target 31-mers are still placed, with one target chain and OCC2 (20) hits per k-mer (0 = off) |
+| `PJALIGN_ALIGN_OCC=n`, `PJALIGN_ALIGN_CHAINS=n` | anchor hit limit (default 50) and most chains aligned (default 3) for those pairs; 0 = as for all pairs |
+| `PJALIGN_SCREEN_PREFETCH=0` | read filter without prefetching its filter words (same output) |
+| `PJALIGN_EXT_BW=n` | targeted mode: band of the end extensions (default 32 as minimap2-like `sr`; 24 gave the same numbers on the whole-genome set, 16 one read fewer with MAPQ >= 20; tempo gain within noise) |
+| `PJALIGN_BLOOM_MAP=0` | read the genome filter into memory instead of mapping it (same output) |
+| `PJALIGN_HUGE=0` | filters without 2 MB pages (default: asked for on Linux; same output) |
+| `PJALIGN_DECOY_KMERS=n` | targeted mode: a 1 kb window becomes a decoy with at least n paralog k-mers (default 20; 0.1.0: 30); new cache |
+| `PJALIGN_DECOY_COPIES=n` | targeted mode: k-mers with 2 to n copies in the genome count as paralog k-mers (default 20) |
 | `PJALIGN_MAPQ=old` | MAPQ as before the minimap2-style pair MAPQ |
 | `PJALIGN_SUBC=0` | MAPQ without competing chains |
 | `PJALIGN_RESCUE=0` / `=old` | no mate rescue / rescue without the whole-read condition |

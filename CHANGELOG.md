@@ -2,6 +2,157 @@
 
 ## Unreleased
 
+- MAPQ through the pair: a read without genome-unique 31-mers of its own (inside a repeat of the
+  gene) keeps its pair MAPQ when it forms a proper pair with a fully aligned mate that has them, as
+  minimap2 decides through the pair. Simulated chr13 + chr17, BRCA1/2 (45,326 reads): correct with
+  MAPQ >= 20 99.312 % -> 99.881 % (306 -> 48 below 20), wrong with MAPQ >= 20 0 -> 0, reads from
+  elsewhere in the genes with MAPQ >= 20 0 -> 0. `PJALIGN_PAIRUNIQ=0` gives the old output byte for byte.
+- MAPQ formula of minimap2 as it is (second-best score and competing chain as a product, squared,
+  log of the score in matches), only for alignments with at least 96 % identity; below that the
+  cautious earlier formula stays, since the read may come from a copy outside the panel. Same set:
+  correct with MAPQ >= 20 99.881 % -> 99.974 %, confidently wrong 0 -> 0, reads from elsewhere in
+  the genes with MAPQ >= 20 0 -> 0 (2 without the identity limit). `PJALIGN_MAPQ2=0`: as before.
+- Read filter also with panel-complete 31-mers (2 to 20 copies in the genome, all inside targets or
+  decoys): such reads can be judged by the alignment. Not aligned 6 -> 4 of 45,326.
+  `PJALIGN_COMPLETE=0`: genome-unique 31-mers only. The scan writes `REF.pjalign-kmers.complete`.
+- Targeted mode aligns only chains of at least half the best chain's score (`PJALIGN_CHAIN_RATIO`,
+  0 = all as before). Whole GRCh38, MHC + KIR + LPA + BRCA1/2, 10.9 million simulated pairs,
+  4 threads: 266 s -> 157 s (median of 3); of 1,254,426 resolvable reads placed correctly
+  1,250,067 -> 1,250,066, confidently wrong 3 -> 5, reads from elsewhere with MAPQ >= 20 29 -> 31.
+- Tempo, same output byte for byte: R1 and R2 are decompressed in two threads, gzip with the
+  pure-Rust zlib-rs (reading 10.9 million pairs 31.5 s -> 16.7 s); chain backtracking takes anchors
+  from a heap instead of sorting all of them (157 s -> 142 s).
+- Targeted mode: k-mers with more than 50 hits in the panel give no anchors (`PJALIGN_MAX_OCC`,
+  0.1.0: 5000), and decoys need 20 instead of 30 paralog k-mers per kb (`PJALIGN_DECOY_KMERS`; 27 Mb
+  of decoys instead of 8). Whole-genome set as above, 4 threads, unresolvable reads now also from
+  elsewhere (13,763): 145 s -> 83 s (minimap2 533 s); correct with MAPQ >= 20 1,244,286 ->
+  1,245,491, not aligned 4,333 -> 3,328, confidently wrong 5 -> 5, from elsewhere with MAPQ >= 20
+  24 -> 22. Decoys alone (20 / 15 / 10 k-mers) cost 304 / 635 / 1,178 s; the limit alone lets
+  9 more reads from elsewhere in. BRCA1/2 set (45,326 reads): unchanged.
+- A pair with a confident mate (MAPQ >= 20) that has 3 or more differences is aligned again with
+  all anchors (`PJALIGN_OCC_RETRY`, 0 = off): the anchor limit can hide the true copy of a read from
+  a paralog. Same set: 83 s -> 105 s, confidently wrong 5 -> 2 (minimap2 22), from elsewhere with
+  MAPQ >= 20 22 -> 9 (minimap2 0), correct with MAPQ >= 20 1,245,491 -> 1,245,461.
+  Only pairs where the limit dropped a k-mer are aligned again, and with a limit of 150
+  (`PJALIGN_OCC_RETRY_MAX`): 105 s -> 70 s, confidently wrong 2, from elsewhere 9, correct with
+  MAPQ >= 20 1,245,471. With 5000 the output is the same byte for byte as without the gate.
+- Targeted mode looks reads up with minimizers (window 11 of 21-mers, as minimap2 -x sr) instead of
+  every 21-mer (`PJALIGN_WIN`, 0 = all; `PJALIGN_FULL` = share of the read a chain must cover before
+  every 21-mer is tried again, default 0). Whole-genome set, same run of the cloud machine:
+  82 s -> 54 s, correct with MAPQ >= 20 1,245,471 -> 1,246,615 (minimap2 1,247,363), confidently
+  wrong 2 -> 1, from elsewhere with MAPQ >= 20 9 -> 8, not aligned 3,328 -> 3,340. With
+  `PJALIGN_FULL=0.8`: 65 s, 1,246,566, 1, 9, 3,328. BRCA1/2 set: correct with MAPQ >= 20
+  45,314 -> 45,320 of 45,326.
+- Chaining computes the gap log from a table, and targeted mode chains without the shape memo
+  (same output byte for byte, a few percent less CPU).
+- Read filter: a 32 MB bit filter in front of the hash set of filter 31-mers, and the count stops at
+  two. Same output byte for byte; whole-genome set 173 -> 147 CPU seconds, 54 -> 47 s.
+- Test against the rest of the genome (`PJALIGN_ELSEWHERE`, default on): a Bloom filter of the
+  61-mers of GRCh38 outside targets and decoys (2^34 bits, cached as `REF.pjalign-kmers.bloom61`,
+  2 GB). A read placed with MAPQ >= 20 and at least 2 differences whose 61-mers around the differences
+  occur elsewhere (95 %, at least 12) gets MAPQ 0, with its mate. Read filter also with 61-mers
+  (`PJALIGN_U61`, default on): a read with at least 85 target 31-mers passes with 5 61-mers that occur
+  in the targets and nowhere else. The 31-mer filter now carries a second bit per slot (31-mer of the
+  targets), 2^27 slots, 32 MB as before. Whole-genome set as above, same run, 4 threads: 55 s / 170
+  CPU-s -> 59 s / 182 CPU-s (minimap2 605 s / 1,577 CPU-s); correct with MAPQ >= 20 1,246,615 ->
+  1,248,119 (minimap2 1,247,363), not aligned 3,340 -> 1,677 (110), confidently wrong 1 -> 1 (22),
+  from elsewhere with MAPQ >= 20 8 -> 5 (0). BRCA1/2 set: correct with MAPQ >= 20 45,314 -> 45,324 of
+  45,326, not aligned 4 -> 0, wrong and from elsewhere with MAPQ >= 20 0 -> 0.
+- Pairs without unique k-mers are aligned as well (MAPQ 0, as minimap2 aligns every read) when both
+  mates lie nearly wholly in the targets (60 distinct target 31-mers, `PJALIGN_ALIGN_T`) and neither
+  is nearer to a decoy than to the targets (`PJALIGN_ALIGN_DM` 10; decoy 31-mers in a 64 MB filter).
+  Whole-genome set, 4 threads: not aligned 1,677 -> 607 (minimap2 110), correct with MAPQ >= 20,
+  confidently wrong and from elsewhere with MAPQ >= 20 unchanged (1,248,119 / 1 / 5), 58 s -> 61 s.
+  Without the decoy test 161 not aligned but 93 s; threshold 40: 69 but 133 s. BRCA1/2 set unchanged.
+- Read filter: one 64-bit filter word per 31-mer with two bits for a filter 31-mer and one for a target
+  31-mer (blocked Bloom filter, 32 MB): false hits that cost a hash set lookup ~4 % -> ~0.2 %. The
+  filters (31-mer filter, genome 61-mers, target 61-mers, decoy 31-mers) ask Linux for 2 MB pages
+  (`PJALIGN_HUGE=0`: not), same output. Whole-genome set, same run: 61.5 / 59.0 s -> 59.9 / 56.6 s
+  (192 / 186 -> 188 / 173 CPU-s); correct with MAPQ >= 20 1,248,119 -> 1,248,127, not aligned 607 -> 585,
+  confidently wrong 1, from elsewhere with MAPQ >= 20 5.
+- Large tables (k-mer index, filters) on 2 MB pages through the allocator (Linux, `PJALIGN_HUGE=0`:
+  not), and the k-mer index as an open-addressing table with key and value in one slot whose slots
+  are prefetched for all minimizers of a read before they are read; index sorted in parallel. Same
+  output byte for byte. Whole-genome set, same run: 57.5 / 59.8 s -> 53.8 / 55.0 s (allocator),
+  51.8 / 54.6 s -> 49.8 / 50.3 s, 161 / 169 -> 158 / 157 CPU-s (table; seeding 23.0 -> 14.7 CPU-s;
+  memory 5.5 -> 6.0 GB). minimap2 605 s / 1,577 CPU-s.
+- Test against the rest of the genome, second rule: a read with sequencing errors of its own fails the
+  95 % share (the 61-mers over its errors are nowhere); it still counts as coming from elsewhere when
+  at least 20 of its 61-mers occur outside the panel and 30 more than at its place here
+  (`PJALIGN_ELSEWHERE_MARGIN`, 0 = off; `PJALIGN_ELSEWHERE_MIN2`). Whole-genome set: from elsewhere
+  with MAPQ >= 20 5 -> 0 (minimap2 0), correct with MAPQ >= 20 1,248,127 -> 1,247,599 (minimap2
+  1,247,363), confidently wrong 1, not aligned 585 unchanged. Margin 20 / 40 / 50: from elsewhere 0 / 3
+  / 5, correct with MAPQ >= 20 1,246,967 / 1,247,877 / 1,248,027. BRCA1/2 set: 45,324 -> 45,322.
+  Chains of at least 60 / 70 % of the best (instead of 50 %): from elsewhere 5 -> 6 / 9, not taken.
+- Pairs that lie wholly in the targets but whose 31-mers are also in a decoy (copies of an MHC or LPA
+  segment) are aligned as well when the decoys hold at most 25 more of them (`PJALIGN_ALIGN_DM`,
+  before 10), cheaply: at most 3 chains (`PJALIGN_ALIGN_CHAINS`) and 50 anchor hits per k-mer
+  (`PJALIGN_ALIGN_OCC`); they keep MAPQ 0. Whole-genome set, same run: 60.7 / 60.3 s -> 60.3 / 60.0 s;
+  not aligned 585 -> 310 (minimap2 110), placed wrongly with MAPQ < 20 29 -> 35, correct with MAPQ >= 20
+  1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set unchanged.
+- A mate with many differences (a variant-rich allele, few target 31-mers) is aligned with its pair
+  when the other mate lies nearly wholly in the targets: 115 distinct target 31-mers carry a mate with
+  40 (`PJALIGN_ALIGN_STRONG`, `PJALIGN_ALIGN_WEAK`; 0 = off). Whole-genome set, same run: 69.2 / 69.4 s
+  -> 66.4 / 66.0 s (within noise); not aligned 310 -> 282 (minimap2 110), correct with MAPQ >= 20
+  1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. Lowering the threshold
+  for both mates instead (40 / 20) gives 246 / 234 not aligned but costs 221 / 279 instead of 189 CPU-s,
+  not taken. BRCA1/2 set unchanged.
+- Read filter: the filter words of all 31-mers of a read are prefetched before they are read
+  (`PJALIGN_SCREEN_PREFETCH=0`: scan as before). Same output byte for byte. Whole-genome set, same
+  run: 73.6 / 71.9 s -> 65.7 / 67.0 s, 226 / 235 -> 211 / 217 CPU-s.
+- The cheap pass for pairs without unique k-mers counts its chain limit (3) on the targets only and
+  aligns at most one chain on the decoys: the best chains of a paralog read often lie on decoys and
+  took all three places. Whole-genome set, same run: 231 / 232 -> 240 / 234 CPU-s; not aligned
+  282 -> 248 (minimap2 110), placed wrongly with MAPQ < 20 35 -> 34, correct with MAPQ >= 20
+  1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set unchanged.
+- Pairs of the targets whose 31-mers lie more in a decoy than in the targets (25 to 60 more,
+  `PJALIGN_ALIGN_DM2`, 0 = off) are placed as well, with a single target chain and 20 anchor hits per
+  k-mer (`PJALIGN_ALIGN_OCC2`); MAPQ 0. Whole-genome set, same run: 242 / 230 -> 255 / 252 CPU-s;
+  not aligned 248 -> 113 (minimap2 110), placed wrongly with MAPQ < 20 34 -> 40, correct with
+  MAPQ >= 20 1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set
+  unchanged.
+- Faster start and end, same output byte for byte: the 2 GB genome filter is mapped from its cache
+  instead of read (`PJALIGN_BLOOM_MAP=0`: read), the k-mers of the panel index are collected in
+  parallel, and SAM records are sorted and formatted in parallel. One pair: 10.3 / 12.4 s -> 4.5 /
+  5.1 s. Whole-genome set, same run: 76.2 / 71.8 s -> 63.4 / 65.8 s, 239 / 233 -> 215 / 223 CPU-s.
+- Chaining: the bucket table per sequence is kept per thread (with 8,000 decoys a fresh one was a
+  33 kB memset per read and strand), and buckets with too few anchors to reach the minimal chain
+  score are skipped. Same output byte for byte. Whole-genome set, same run: 248 / 251 -> 241 / 235
+  CPU-s (chaining 22.7 -> 16.7 CPU-s).
+- Extension DP keeps its work arrays per thread between calls instead of allocating about 18
+  vectors per call (1.39 million calls on the hard set). Same output byte for byte; hard set CPU
+  time 218 -> 212 s, DP time from the internal counter 49 -> 37 s.
+- Chaining writes the anchors of all sequences into one flat array per thread (counted first, then
+  filled in sequence order) instead of one vector per sequence, and reuses the shifted anchors.
+  Same output byte for byte; hard set, same run: 237 / 226 -> 217 / 215 CPU-s (anchors 12.0 -> 7.6 s).
+- Faster start, same output byte for byte: the k-mer index sorts its k-mers by their table hash
+  (a bijection, so runs and positions stay as before) and places the runs into the table in
+  parallel through a prefix maximum of the linear probing, long sequences are cut into 1 Mb pieces,
+  and the read filters are filled in parallel. Start before the first read on the hard set
+  7.7 -> about 4.5 s (index 6.6 -> 2-3.4 s); whole run, same run: 63.5 / 69.0 -> 62.1 / 65.4 s.
+- Seeds: the reverse complement, minimizer queue and k-mer lists of a read are kept per thread.
+  Same output byte for byte; hard set, same run: 216 / 236 -> 215 / 216 CPU-s (seeds 25 -> 18 s).
+- Chain DP: scores, predecessors, heap and marks are kept per thread. Same output byte for byte;
+  hard set, same run: 222 / 225 -> 216 / 202 CPU-s (chain 14.7 -> 10.8 s).
+- Read filter: bases are coded by a table lookup and only the 31-mers are kept between the prefetch
+  and the test. Same output byte for byte; hard set, same run: 213.6 -> 197.6 CPU-s (second pair
+  of runs; the first pair 238 -> 196).
+- Bases are coded by a table lookup everywhere (index, seeds, 61-mer test, decoy test). Same
+  output byte for byte; hard set, same run: 224 / 200 -> 180 / 178 CPU-s, 68.5 / 61.1 -> 54.9 /
+  54.2 s.
+- Pairs without unique 31-mers are also aligned (MAPQ 0, cheap pass) when both mates together have
+  130 target 31-mers and each at least 25 (`PJALIGN_ALIGN_SUM`, `PJALIGN_ALIGN_SUM_MIN`; 0 = off):
+  mates of paralog-rich MHC stretches with variants fell short of 60 one by one. Hard set, same
+  run: not aligned 113 -> 74 (minimap2 110; 120 gives 68 at more cost), correct with MAPQ >= 20
+  1,247,599 -> 1,247,599, confidently wrong 1 -> 1, from elsewhere with MAPQ >= 20 0 -> 0; CPU
+  194 -> 216 s. BRCA1/2 set unchanged. Rejected: the 61-mer test from 55 instead of 85 target
+  31-mers (4 reads from elsewhere with MAPQ >= 20).
+- pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
+  them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
+  the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere
+  placed into the regions on a copy within 2 bases; `eval` counts only excluded reads from inside
+  the regions against `--all`.
+
 ## 0.1.0 (not released yet)
 
 First version as a crate of its own. The aligner began in hla-wgs (`src/aln.rs`, where it replaced

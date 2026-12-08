@@ -41,6 +41,8 @@ pub struct Opts {
     pub min_score: i32,
     /// at most this many chains per group of sequences (gene: name before '*'); 0 = no limit
     pub per_group: usize,
+    /// chain equal anchor shapes once (alleles of one gene); off where shapes rarely repeat
+    pub memo: bool,
     /// k-mers that occur more often than this within one sequence give no anchors on it (repeats)
     pub max_occ_seq: usize,
     /// how many earlier anchors chaining looks at
@@ -56,20 +58,20 @@ pub struct Opts {
 
 impl Opts {
     pub fn sr() -> Opts {
-        Opts { k: 21, sc: Score { a: 2, b: 8, q: 12, e: 2, q2: 24, e2: 1, zdrop: 100, end_bonus: 10, bw: 32 }, max_occ: 5000, max_gap: 100, chain_bw: 100, min_chain: 25.0, max_align: 20, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 50, lookback: 50, stride: 1, win: 0, full: 0.0 }
+        Opts { k: 21, sc: Score { a: 2, b: 8, q: 12, e: 2, q2: 24, e2: 1, zdrop: 100, end_bonus: 10, bw: 32 }, max_occ: 5000, max_gap: 100, chain_bw: 100, min_chain: 25.0, max_align: 20, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 50, lookback: 50, stride: 1, win: 0, full: 0.0, memo: true }
     }
     /// short reads against a single sequence: shorter seeds find reads of new alleles with dense differences
     pub fn sr_single() -> Opts {
         Opts { k: 15, max_occ: 50, ..Opts::sr() }
     }
     pub fn asm10() -> Opts {
-        Opts { k: 19, sc: Score { a: 1, b: 9, q: 16, e: 2, q2: 41, e2: 1, zdrop: 200, end_bonus: 0, bw: 500 }, max_occ: 50, max_gap: 10000, chain_bw: 2000, min_chain: 40.0, max_align: 5, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 1, lookback: 200, stride: 1, win: 0, full: 0.0 }
+        Opts { k: 19, sc: Score { a: 1, b: 9, q: 16, e: 2, q2: 41, e2: 1, zdrop: 200, end_bonus: 0, bw: 500 }, max_occ: 50, max_gap: 10000, chain_bw: 2000, min_chain: 40.0, max_align: 5, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 1, lookback: 200, stride: 1, win: 0, full: 0.0, memo: true }
     }
     pub fn asm5() -> Opts {
         Opts { sc: Score { a: 1, b: 19, q: 39, e: 3, q2: 81, e2: 1, zdrop: 200, end_bonus: 0, bw: 500 }, ..Opts::asm10() }
     }
     pub fn hifi() -> Opts {
-        Opts { k: 19, sc: Score { a: 1, b: 4, q: 6, e: 2, q2: 26, e2: 1, zdrop: 400, end_bonus: 0, bw: 100 }, max_occ: 5000, max_gap: 5000, chain_bw: 5000, min_chain: 40.0, max_align: 50, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 2, lookback: 200, stride: 4, win: 0, full: 0.0 }
+        Opts { k: 19, sc: Score { a: 1, b: 4, q: 6, e: 2, q2: 26, e2: 1, zdrop: 400, end_bonus: 0, bw: 100 }, max_occ: 5000, max_gap: 5000, chain_bw: 5000, min_chain: 40.0, max_align: 50, chain_ratio: 0.0, min_score: 40, per_group: 0, max_occ_seq: 2, lookback: 200, stride: 4, win: 0, full: 0.0, memo: true }
     }
 }
 
@@ -176,14 +178,21 @@ pub fn revcomp(s: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+#[inline]
 fn code(c: u8) -> u8 {
-    match c {
-        b'A' | b'a' => 0,
-        b'C' | b'c' => 1,
-        b'G' | b'g' => 2,
-        b'T' | b't' => 3,
-        _ => 4,
-    }
+    const T: [u8; 256] = {
+        let mut t = [4u8; 256];
+        t[b'A' as usize] = 0;
+        t[b'a' as usize] = 0;
+        t[b'C' as usize] = 1;
+        t[b'c' as usize] = 1;
+        t[b'G' as usize] = 2;
+        t[b'g' as usize] = 2;
+        t[b'T' as usize] = 3;
+        t[b't' as usize] = 3;
+        t
+    };
+    T[c as usize]
 }
 
 /// invertible integer hash (Thomas Wang), orders k-mers for minimizers without favouring low-complexity ones
@@ -215,34 +224,196 @@ fn kmers(s: &[u8], k: usize, mut f: impl FnMut(u64, usize)) {
     }
 }
 
+/// seed work arrays of chains(), kept per thread
+#[derive(Default)]
+struct SeedBuf {
+    rc: Vec<u8>,
+    hl: [Vec<(u32, u32, u32)>; 2],
+    sel: Vec<(u64, usize)>,
+    km: Vec<(u64, u64, usize)>,
+    dq: std::collections::VecDeque<usize>,
+}
+
+const KT_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// multiplicative inverse of KT_MUL modulo 2^64 (Newton iteration), to get k-mers back from hashes
+const fn kt_inv() -> u64 {
+    let mut x = KT_MUL;
+    let mut i = 0;
+    while i < 6 {
+        x = x.wrapping_mul(2u64.wrapping_sub(KT_MUL.wrapping_mul(x)));
+        i += 1;
+    }
+    x
+}
+const KT_INV: u64 = kt_inv();
+
+/// k-mer -> (start in pos, count): open addressing with linear probing, key and value in one 16-byte
+/// slot, so a lookup is mostly one cache line (a hash map keeps control bytes and entries apart), and
+/// the slot can be prefetched before it is needed
+struct KTable {
+    shift: u32,
+    slots: Vec<(u64, u32, u32)>,
+}
+
+impl KTable {
+    fn with_capacity(n: usize) -> KTable {
+        let bits = ((n.max(1) * 3 / 2).next_power_of_two().trailing_zeros()).max(4);
+        KTable { shift: 64 - bits, slots: vec![(0, 0, 0); 1 << bits] }
+    }
+    #[inline]
+    fn slot(&self, k: u64) -> usize {
+        (k.wrapping_mul(KT_MUL) >> self.shift) as usize
+    }
+    fn insert(&mut self, k: u64, v: (u32, u32)) {
+        let mask = self.slots.len() - 1;
+        let mut i = self.slot(k);
+        while self.slots[i].2 != 0 && self.slots[i].0 != k {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = (k, v.0, v.1);
+    }
+    #[inline]
+    fn get(&self, k: u64) -> Option<(u32, u32)> {
+        let mask = self.slots.len() - 1;
+        let mut i = self.slot(k);
+        loop {
+            let s = self.slots[i];
+            if s.2 == 0 {
+                return None;
+            }
+            if s.0 == k {
+                return Some((s.1, s.2));
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    #[inline]
+    fn prefetch(&self, k: u64) {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+            _mm_prefetch(self.slots.as_ptr().add(self.slot(k)) as *const i8, _MM_HINT_T0);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = k;
+    }
+}
+
 pub struct Index {
     pub opts: Opts,
     pub names: Vec<String>,
     pub seqs: Vec<Vec<u8>>,
-    map: AHashMap<u64, (u32, u32)>,
+    map: KTable,
     pos: Vec<(u32, u32)>,
     group: Vec<u32>,
 }
 
 impl Index {
     pub fn new(names: Vec<String>, seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
-        let seqs: Vec<Vec<u8>> = seqs.into_iter().map(|s| s.to_ascii_uppercase()).collect();
-        let mut all: Vec<(u64, u32, u32)> = Vec::with_capacity(seqs.iter().map(|s| s.len()).sum());
+        use rayon::prelude::*;
+        let tq = std::time::Instant::now();
+        let seqs: Vec<Vec<u8>> = seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect();
+        // all k-mers as (hash, sequence, position), sorted by hash: the hash is a bijection of the
+        // k-mer, so equal k-mers stay together with their positions in (sequence, position) order as
+        // before, and the runs come in the order of their home slots in the table
+        // long sequences in pieces of 1 Mb overlapping by k - 1 (each k-mer once), for even threads
+        const P: usize = 1 << 20;
+        let mut pieces: Vec<(usize, usize, usize)> = vec![];
         for (si, s) in seqs.iter().enumerate() {
-            kmers(s, opts.k, |v, i| all.push((v, si as u32, i as u32)));
-        }
-        all.sort_unstable();
-        let mut map = AHashMap::with_capacity(all.len() / 4);
-        let mut pos = Vec::with_capacity(all.len());
-        let mut i = 0;
-        while i < all.len() {
-            let mut j = i;
-            while j < all.len() && all[j].0 == all[i].0 {
-                j += 1;
+            let mut a = 0;
+            loop {
+                let b = (a + P + opts.k - 1).min(s.len());
+                pieces.push((si, a, b));
+                if b >= s.len() {
+                    break;
+                }
+                a += P;
             }
-            map.insert(all[i].0, (pos.len() as u32, (j - i) as u32));
-            pos.extend(all[i..j].iter().map(|x| (x.1, x.2)));
-            i = j;
+        }
+        let parts: Vec<Vec<(u64, u32, u32)>> = pieces
+            .par_iter()
+            .map(|&(si, a, b)| {
+                let mut v = Vec::with_capacity(b - a);
+                kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
+                v
+            })
+            .collect();
+        let mut all: Vec<(u64, u32, u32)> = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+        for p in parts {
+            all.extend(p);
+        }
+        let t1 = tq.elapsed().as_secs_f64();
+        all.par_sort_unstable();
+        let t2 = tq.elapsed().as_secs_f64();
+        let pos: Vec<(u32, u32)> = all.par_iter().map(|x| (x.1, x.2)).collect();
+        let starts: Vec<u32> = (0..all.len()).into_par_iter().filter(|&i| i == 0 || all[i].0 != all[i - 1].0).map(|i| i as u32).collect();
+        let mut map = KTable::with_capacity(starts.len());
+        // inserted in home-slot order, linear probing puts run r at max(home, slot of run r-1 + 1):
+        // slot r = r + max over j <= r of (home j - j), a prefix maximum computed in parallel
+        let nr = starts.len();
+        let home = |r: usize| (all[starts[r] as usize].0 >> map.shift) as i64;
+        const CH: usize = 1 << 16;
+        let cmax: Vec<i64> = (0..nr.div_ceil(CH)).into_par_iter().map(|c| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN)).collect();
+        let mut carry = Vec::with_capacity(cmax.len());
+        let mut m = i64::MIN;
+        for &x in &cmax {
+            carry.push(m);
+            m = m.max(x);
+        }
+        let size = map.slots.len();
+        let placed: Vec<Vec<(usize, u64, u32, u32)>> = (0..cmax.len())
+            .into_par_iter()
+            .map(|c| {
+                let mut m = carry[c];
+                let mut wrap = vec![];
+                let mut out = Vec::with_capacity(CH);
+                for r in c * CH..((c + 1) * CH).min(nr) {
+                    m = m.max(home(r) - r as i64);
+                    let at = (r as i64 + m) as usize;
+                    let st = starts[r];
+                    let en = starts.get(r + 1).map_or(all.len() as u32, |&e| e);
+                    let k = all[st as usize].0.wrapping_mul(KT_INV);
+                    if at < size {
+                        out.push((at, k, st, en - st));
+                    } else {
+                        wrap.push((usize::MAX, k, st, en - st));
+                    }
+                }
+                out.extend(wrap);
+                out
+            })
+            .collect();
+        let t3 = tq.elapsed().as_secs_f64();
+        {
+            // distinct slots per run: written in parallel through slices split at chunk borders
+            let mut rest: &mut [(u64, u32, u32)] = &mut map.slots;
+            let mut base = 0usize;
+            let mut jobs: Vec<(&mut [(u64, u32, u32)], usize, &[(usize, u64, u32, u32)])> = vec![];
+            for p in &placed {
+                let inside: &[(usize, u64, u32, u32)] = &p[..p.iter().position(|x| x.0 == usize::MAX).unwrap_or(p.len())];
+                let Some(last) = inside.last() else { continue };
+                let (a, b) = std::mem::take(&mut rest).split_at_mut(last.0 + 1 - base);
+                jobs.push((a, base, inside));
+                base = last.0 + 1;
+                rest = b;
+            }
+            jobs.into_par_iter().for_each(|(sl, b0, items)| {
+                for &(at, k, st, n) in items {
+                    sl[at - b0] = (k, st, n);
+                }
+            });
+        }
+        // runs past the end of the table wrap around to its start, as the probing does
+        for p in &placed {
+            for &(at, k, st, n) in p {
+                if at == usize::MAX {
+                    map.insert(k, (st, n));
+                }
+            }
+        }
+        if *STAT_ON && all.len() > 1_000_000 {
+            eprintln!("index: collect {t1:.2} sort {t2:.2} place {t3:.2} fill {:.2} s, {} k-mers", tq.elapsed().as_secs_f64(), all.len());
         }
         let mut gid: AHashMap<&str, u32> = AHashMap::new();
         let group = names.iter().map(|n| { let g = n.split('*').next().unwrap_or(""); let l = gid.len() as u32; *gid.entry(g).or_insert(l) }).collect();
@@ -260,26 +431,44 @@ impl Index {
         let ns = self.seqs.len();
         let mut out = vec![];
         let mut tm = if *STAT_ON { Some(std::time::Instant::now()) } else { None };
-        let rc = revcomp(q);
+        // work arrays kept per thread between reads
+        let mut sb = SEED_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        let mut rc = std::mem::take(&mut sb.rc);
+        rc.clear();
+        rc.extend(q.iter().rev().map(|&c| match c {
+            b'A' | b'a' => b'T',
+            b'C' | b'c' => b'G',
+            b'G' | b'g' => b'C',
+            b'T' | b't' => b'A',
+            _ => b'N',
+        }));
         // k-mer hits per strand: (query end, start in pos, count)
-        let mut hl: [Vec<(u32, u32, u32)>; 2] = [vec![], vec![]];
+        let mut hl = std::mem::take(&mut sb.hl);
+        hl[0].clear();
+        hl[1].clear();
+        let mut sel = std::mem::take(&mut sb.sel);
+        let mut km = std::mem::take(&mut sb.km);
+        let mut dq = std::mem::take(&mut sb.dq);
         for (si, qs) in [q, rc.as_slice()].into_iter().enumerate() {
             let stride = self.opts.stride.max(1);
+            sel.clear();
             let mut look = |v: u64, i: usize| {
-                if let Some(&(st, n)) = self.map.get(&v) {
-                    if (n as usize) <= self.opts.max_occ {
+                if let Some((st, n)) = self.map.get(v) {
+                    if (n as usize) <= occ_limit(self.opts.max_occ) {
                         hl[si].push((i as u32, st, n));
+                    } else if (n as usize) <= 5000 {
+                        OCC_DROPPED.set(true);
                     }
                 }
             };
             if win > 1 {
-                let mut km: Vec<(u64, u64, usize)> = vec![];
+                km.clear();
                 kmers(qs, k, |v, i| km.push((hash64(v), v, i)));
                 // the first smallest hash of each window of `win` k-mers, with a monotone queue
                 // (the earliest of equal hashes stays in front, as a scan from the left finds it)
                 let w = win;
                 let nwin = km.len().saturating_sub(w - 1).max(1.min(km.len()));
-                let mut dq: std::collections::VecDeque<usize> = std::collections::VecDeque::with_capacity(w + 1);
+                dq.clear();
                 let mut last = usize::MAX;
                 let mut next = 0;
                 for s in 0..nwin {
@@ -296,16 +485,23 @@ impl Index {
                     }
                     let b = *dq.front().unwrap();
                     if b != last {
-                        look(km[b].1, km[b].2);
+                        sel.push((km[b].1, km[b].2));
                         last = b;
                     }
                 }
             } else {
                 kmers(qs, k, |v, i| {
                     if i % stride == 0 {
-                        look(v, i);
+                        sel.push((v, i));
                     }
                 });
+            }
+            // all slots are fetched from memory side by side before they are read
+            for &(v, _) in &sel {
+                self.map.prefetch(v);
+            }
+            for &(v, i) in &sel {
+                look(v, i);
             }
         }
         part(0, &mut tm);
@@ -339,11 +535,19 @@ impl Index {
             None
         };
         part(1, &mut tm);
-        let mut bid = vec![u32::MAX; ns];
+        // bucket index per sequence, kept per thread (8,000 decoys: a fresh table per read was a
+        // memset of 33 kB per call)
+        let mut bid = BID.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        if bid.len() < ns {
+            bid = vec![u32::MAX; ns];
+        }
+        let (mut flat, mut bl, mut g) = CH_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
         for si in 0..2 {
-            // anchors per sequence: (r end, q end); k-mers come in query order, so each bucket is nearly sorted
-            let mut buckets: Vec<(u32, Vec<(u32, u32)>)> = vec![];
-            for &(i, st, n) in &hl[si] {
+            // anchors per sequence: (r end, q end), counted first and then written into one flat array
+            // bucket by bucket (sequence order); k-mers come in query order, so each bucket is nearly sorted
+            // bl: (sequence, count, write position) per bucket in order of first appearance
+            bl.clear();
+            for &(_, st, n) in &hl[si] {
                 let ps = &self.pos[st as usize..(st + n) as usize];
                 let mut a = 0;
                 while a < ps.len() {
@@ -355,33 +559,74 @@ impl Index {
                     if b - a <= self.opts.max_occ_seq && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
                         let mut x = bid[s as usize];
                         if x == u32::MAX {
-                            x = buckets.len() as u32;
+                            x = bl.len() as u32;
                             bid[s as usize] = x;
-                            buckets.push((s, Vec::with_capacity(hl[si].len())));
+                            bl.push((s, 0usize, 0usize));
                         }
-                        buckets[x as usize].1.extend(ps[a..b].iter().map(|&(_, p)| (p, i)));
+                        bl[x as usize].1 += b - a;
                     }
                     a = b;
                 }
             }
-            for (s, _) in &buckets {
-                bid[*s as usize] = u32::MAX;
+            // write positions in sequence order
+            let mut ord: Vec<u32> = (0..bl.len() as u32).collect();
+            ord.sort_unstable_by_key(|&x| bl[x as usize].0);
+            let mut tot = 0usize;
+            for &x in &ord {
+                bl[x as usize].2 = tot;
+                tot += bl[x as usize].1;
             }
-            buckets.sort_unstable_by_key(|b| b.0);
+            flat.clear();
+            flat.resize(tot, (0u32, 0u32));
+            for &(i, st, n) in &hl[si] {
+                let ps = &self.pos[st as usize..(st + n) as usize];
+                let mut a = 0;
+                while a < ps.len() {
+                    let mut b = a + 1;
+                    while b < ps.len() && ps[b].0 == ps[a].0 {
+                        b += 1;
+                    }
+                    let x = bid[ps[a].0 as usize];
+                    if x != u32::MAX && b - a <= self.opts.max_occ_seq {
+                        let w = &mut bl[x as usize].2;
+                        for &(_, p) in &ps[a..b] {
+                            flat[*w] = (p, i);
+                            *w += 1;
+                        }
+                    }
+                    a = b;
+                }
+            }
+            for &(s, _, _) in &bl {
+                bid[s as usize] = u32::MAX;
+            }
             part(2, &mut tm);
             // alleles of one gene give the same anchors, shifted by where the stretch starts in each
             // sequence: chaining depends only on distances, so the chains are computed once per shape
             let mut memo: AHashMap<Vec<(u32, u32)>, usize> = AHashMap::new();
             let mut shapes: Vec<Vec<(f32, Vec<(u32, u32)>)>> = vec![];
-            for (s, mut v) in buckets {
+            for &x in &ord {
+                let (s, c, e) = bl[x as usize];
+                // a chain scores at most k per anchor: too few anchors cannot reach min_chain
+                if ((c * self.opts.k) as f32) < self.opts.min_chain {
+                    continue;
+                }
+                let v = &mut flat[e - c..e];
                 v.sort_unstable();
                 let r0 = v[0].0;
-                let g: Vec<(u32, u32)> = v.iter().map(|x| (x.1, x.0 - r0)).collect();
+                g.clear();
+                g.extend(v.iter().map(|x| (x.1, x.0 - r0)));
+                if !self.opts.memo || *NO_MEMO {
+                    for (sc, c) in self.chain(&g) {
+                        out.push((sc, s as usize, si == 0, c.into_iter().map(|(a, b)| (a, b + r0)).collect()));
+                    }
+                    continue;
+                }
                 let id = match memo.get(&g) {
                     Some(&id) => id,
                     None => {
                         shapes.push(self.chain(&g));
-                        memo.insert(g, shapes.len() - 1);
+                        memo.insert(g.clone(), shapes.len() - 1);
                         shapes.len() - 1
                     }
                 };
@@ -391,6 +636,14 @@ impl Index {
             }
             part(3, &mut tm);
         }
+        BID.with(|b| *b.borrow_mut() = bid);
+        CH_BUF.with(|b| *b.borrow_mut() = (flat, bl, g));
+        sb.rc = rc;
+        sb.hl = hl;
+        sb.sel = sel;
+        sb.km = km;
+        sb.dq = dq;
+        SEED_BUF.with(|b| *b.borrow_mut() = sb);
         out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
         out
     }
@@ -399,8 +652,11 @@ impl Index {
     fn chain(&self, a: &[(u32, u32)]) -> Vec<(f32, Vec<(u32, u32)>)> {
         let k = self.opts.k as f32;
         let n = a.len();
-        let mut f = vec![0f32; n];
-        let mut p = vec![usize::MAX; n];
+        let (mut f, mut p, mut hv, mut used) = CHAIN_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        f.clear();
+        f.resize(n, 0f32);
+        p.clear();
+        p.resize(n, usize::MAX);
         for i in 0..n {
             f[i] = k;
             let (qi, ri) = (a[i].0 as i64, a[i].1 as i64);
@@ -429,7 +685,7 @@ impl Index {
                     continue;
                 }
                 let gain = dq.min(dr).min(self.opts.k as i64) as f32;
-                let cost = if dd == 0 { 0.0 } else { 0.01 * k * dd as f32 + 0.5 * (dd as f32).log2() };
+                let cost = if dd == 0 { 0.0 } else { 0.01 * k * dd as f32 + HALF_LOG2.get(dd as usize).copied().unwrap_or_else(|| 0.5 * (dd as f32).log2()) };
                 let s = f[j] + gain - cost;
                 if s > f[i] {
                     f[i] = s;
@@ -437,11 +693,17 @@ impl Index {
                 }
             }
         }
-        let mut ord: Vec<usize> = (0..n).collect();
-        ord.sort_by(|&x, &y| f[y].partial_cmp(&f[x]).unwrap().then(x.cmp(&y)));
-        let mut used = vec![false; n];
+        // anchors in the order best score first, equal scores by position, as a full sort gives it;
+        // a heap hands out only as many as the at most four chains need (the sort of all anchors
+        // was 16 % of the alignment time on MHC reads). Scores are >= k > 0, so their bits order
+        // like the numbers. Same chains as before.
+        hv.clear();
+        hv.extend((0..n).map(|i| (f[i].to_bits(), std::cmp::Reverse(i))));
+        let mut heap = std::collections::BinaryHeap::from(hv);
+        used.clear();
+        used.resize(n, false);
         let mut out = vec![];
-        for &e in &ord {
+        while let Some((_, std::cmp::Reverse(e))) = heap.pop() {
             if used[e] {
                 continue;
             }
@@ -469,6 +731,7 @@ impl Index {
                 break;
             }
         }
+        CHAIN_BUF.with(|b| *b.borrow_mut() = (f, p, heap.into_vec(), used));
         out
     }
 
@@ -511,6 +774,7 @@ impl Index {
             best
         };
         let mut per: AHashMap<u32, usize> = AHashMap::new();
+        let mut taken = (0usize, 0usize);
         let mut cache: AHashMap<Vec<u8>, (usize, Option<Hit>)> = AHashMap::new();
         let mut hits: Vec<Hit> = ch
             .iter()
@@ -524,6 +788,17 @@ impl Index {
                 *n <= 4 * self.opts.per_group
             })
             .take(self.opts.max_align)
+            // a cheap pass (ALIGN_CAP) aligns at most that many chains on the targets (sequences below
+            // CAP_TARGETS) and one on the rest (decoys): a read of a paralog has its best chains there
+            .filter(|c| {
+                let cap = ALIGN_CAP.get();
+                if cap == 0 {
+                    return true;
+                }
+                let slot = if c.1 < CAP_TARGETS.get() { &mut taken.0 } else { &mut taken.1 };
+                *slot += 1;
+                if c.1 < CAP_TARGETS.get() { *slot <= cap } else { *slot <= 1 }
+            })
             .filter_map(|(csc, s, fwd, c)| {
                 let qs = if *fwd { q.as_slice() } else { rc.as_slice() };
                 let r = &self.seqs[*s];
@@ -994,6 +1269,29 @@ fn align_chain(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Op
     best
 }
 
+thread_local! {
+    /// raises the k-mer hit limit max_occ for the calls of this thread (0: the limit of the index)
+    pub static OCC_OVERRIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// upper limit for anchors per k-mer for this thread's current read (0 = none)
+    pub static OCC_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// chain(): scores, predecessors, heap, used marks
+    #[allow(clippy::type_complexity)]
+    static CHAIN_BUF: std::cell::RefCell<(Vec<f32>, Vec<usize>, Vec<(u32, std::cmp::Reverse<usize>)>, Vec<bool>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
+    static SEED_BUF: std::cell::RefCell<SeedBuf> = std::cell::RefCell::new(SeedBuf::default());
+    static BID: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// chaining work arrays: flat anchors, buckets (sequence, count, write position), shifted anchors
+    #[allow(clippy::type_complexity)]
+    static CH_BUF: std::cell::RefCell<(Vec<(u32, u32)>, Vec<(u32, usize, usize)>, Vec<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
+    /// most chains aligned for this thread's current read (0 = the option)
+    pub static ALIGN_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// sequences below this index are targets, the rest decoys (for ALIGN_CAP)
+    pub static CAP_TARGETS: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
+    pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// 0.5 * log2(d) for the gap cost of chaining (the same values, without the log in the inner loop)
+static HALF_LOG2: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=5000).map(|d| 0.5 * (d as f32).log2()).collect());
+static NO_MEMO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_NOMEMO", "").is_ok_and(|v| v == "1"));
 static SINGLE_DIAG_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_DIAG", "BRCA12_DIAG").is_ok_and(|v| v == "0"));
 
 fn align_chain1(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> Option<Hit> {
@@ -1371,42 +1669,102 @@ unsafe fn dp_ext_ad_avx2(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, ful
     dp_ext_ad_impl(q, r, sc, n, m, full, w, ext)
 }
 
+/// per-thread work arrays of the anti-diagonal DP, kept between calls
+#[derive(Default)]
+struct AdBuf {
+    rlo: Vec<usize>,
+    rhi: Vec<usize>,
+    rrev: Vec<u8>,
+    h0: Vec<i32>,
+    h1: Vec<i32>,
+    h2: Vec<i32>,
+    ea: Vec<i32>,
+    eb: Vec<i32>,
+    fa_p: Vec<i32>,
+    fb_p: Vec<i32>,
+    fa_c: Vec<i32>,
+    fb_c: Vec<i32>,
+    rmax: Vec<i32>,
+    rarg: Vec<usize>,
+    tb: Vec<u8>,
+    toff: Vec<usize>,
+    tlo: Vec<usize>,
+    ops: Vec<(u8, u32)>,
+}
+
+thread_local! {
+    static AD_BUF: std::cell::Cell<AdBuf> = std::cell::Cell::new(AdBuf::default());
+}
+
 #[inline(always)]
 fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
     // rows that exist and their band, as in dp_in
     let nrow = if ext { n.min(m + w as usize) } else { n };
-    let (rlo, rhi): (Vec<usize>, Vec<usize>) = (0..=nrow)
-        .map(|i| {
-            if full {
-                return (0, m);
-            }
-            let c = if ext { i as i64 } else { (i as i64 * m as i64) / n.max(1) as i64 };
-            ((c - w).max(0) as usize, ((c + w).min(m as i64)) as usize)
-        })
-        .unzip();
+    let mut bf = AD_BUF.with(|c| c.take());
+    let mut rlo = std::mem::take(&mut bf.rlo);
+    let mut rhi = std::mem::take(&mut bf.rhi);
+    rlo.clear();
+    rhi.clear();
+    for i in 0..=nrow {
+        if full {
+            rlo.push(0);
+            rhi.push(m);
+            continue;
+        }
+        let c = if ext { i as i64 } else { (i as i64 * m as i64) / n.max(1) as i64 };
+        rlo.push((c - w).max(0) as usize);
+        rhi.push(((c + w).min(m as i64)) as usize);
+    }
     let row_hi = |i: usize| rhi[i];
     // the rows of anti-diagonal t are those with i + lo(i) <= t <= i + hi(i); both bounds grow with t
     let (mut pa, mut pb) = (0usize, 0usize);
     let (oe1, oe2, e_1, e_2) = (sc.q + sc.e, sc.q2 + sc.e2, sc.e, sc.e2);
     let (sa, sb) = (sc.a, -sc.b);
-    let rrev: Vec<u8> = r.iter().rev().copied().collect();
+    let mut rrev = std::mem::take(&mut bf.rrev);
+    rrev.clear();
+    rrev.extend(r.iter().rev().copied());
     // arrays indexed by i + 1 (index 0 is the neighbour of row 0)
     let sz = nrow + 3;
-    let mut h0 = vec![NEG; sz];
-    let mut h1 = vec![NEG; sz];
-    let mut h2 = vec![NEG; sz];
-    let mut ea = vec![NEG; sz];
-    let mut eb = vec![NEG; sz];
-    let mut fa_p = vec![NEG; sz];
-    let mut fb_p = vec![NEG; sz];
-    let mut fa_c = vec![NEG; sz];
-    let mut fb_c = vec![NEG; sz];
+    let mut h0 = std::mem::take(&mut bf.h0);
+    h0.clear();
+    h0.resize(sz, NEG);
+    let mut h1 = std::mem::take(&mut bf.h1);
+    h1.clear();
+    h1.resize(sz, NEG);
+    let mut h2 = std::mem::take(&mut bf.h2);
+    h2.clear();
+    h2.resize(sz, NEG);
+    let mut ea = std::mem::take(&mut bf.ea);
+    ea.clear();
+    ea.resize(sz, NEG);
+    let mut eb = std::mem::take(&mut bf.eb);
+    eb.clear();
+    eb.resize(sz, NEG);
+    let mut fa_p = std::mem::take(&mut bf.fa_p);
+    fa_p.clear();
+    fa_p.resize(sz, NEG);
+    let mut fb_p = std::mem::take(&mut bf.fb_p);
+    fb_p.clear();
+    fb_p.resize(sz, NEG);
+    let mut fa_c = std::mem::take(&mut bf.fa_c);
+    fa_c.clear();
+    fa_c.resize(sz, NEG);
+    let mut fb_c = std::mem::take(&mut bf.fb_c);
+    fb_c.clear();
+    fb_c.resize(sz, NEG);
     // per row: best h and its first column
-    let mut rmax = vec![NEG; nrow + 1];
-    let mut rarg = vec![0usize; nrow + 1];
-    let mut tb: Vec<u8> = Vec::with_capacity((nrow + 1) * (2 * w.max(0) as usize + 2).min(m + 1));
-    let mut toff: Vec<usize> = vec![];
-    let mut tlo: Vec<usize> = vec![];
+    let mut rmax = std::mem::take(&mut bf.rmax);
+    rmax.clear();
+    rmax.resize(nrow + 1, NEG);
+    let mut rarg = std::mem::take(&mut bf.rarg);
+    rarg.clear();
+    rarg.resize(nrow + 1, 0);
+    let mut tb = std::mem::take(&mut bf.tb);
+    tb.clear();
+    let mut toff = std::mem::take(&mut bf.toff);
+    toff.clear();
+    let mut tlo = std::mem::take(&mut bf.tlo);
+    tlo.clear();
     let (mut best, mut bi, mut bj) = (0i32, 0usize, 0usize);
     let mut rbest = 0i32;
     let mut next_row = 0usize; // first row not yet summarised
@@ -1579,7 +1937,8 @@ fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool
         h1[n + 1]
     };
     // traceback over the anti-diagonal layout
-    let mut ops: Vec<(u8, u32)> = vec![];
+    let mut ops = std::mem::take(&mut bf.ops);
+    ops.clear();
     let (mut i, mut j) = (bi, bj);
     let mut state = 0u8;
     while i > 0 || j > 0 {
@@ -1614,9 +1973,28 @@ fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool
     }
     ops.reverse();
     let mut out: Vec<(u8, u32)> = vec![];
-    for (op, l) in ops {
+    for &(op, l) in ops.iter() {
         push(&mut out, op, l);
     }
+    bf.rlo = rlo;
+    bf.rhi = rhi;
+    bf.rrev = rrev;
+    bf.h0 = h0;
+    bf.h1 = h1;
+    bf.h2 = h2;
+    bf.ea = ea;
+    bf.eb = eb;
+    bf.fa_p = fa_p;
+    bf.fb_p = fb_p;
+    bf.fa_c = fa_c;
+    bf.fb_c = fb_c;
+    bf.rmax = rmax;
+    bf.rarg = rarg;
+    bf.tb = tb;
+    bf.toff = toff;
+    bf.tlo = tlo;
+    bf.ops = ops;
+    AD_BUF.with(|c| c.set(bf));
     (score, bi, bj, out)
 }
 
@@ -1876,3 +2254,12 @@ mod tests {
 #[cfg(test)]
 #[path = "props.rs"]
 mod props;
+
+/// anchor hit limit of the current read: the option, raised by OCC_OVERRIDE, lowered by OCC_CAP
+fn occ_limit(max_occ: usize) -> usize {
+    let l = max_occ.max(OCC_OVERRIDE.get());
+    match OCC_CAP.get() {
+        0 => l,
+        c => l.min(c),
+    }
+}
