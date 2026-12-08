@@ -111,6 +111,10 @@
   not aligned 248 -> 113 (minimap2 110), placed wrongly with MAPQ < 20 34 -> 40, correct with
   MAPQ >= 20 1,247,599, confidently wrong 1, from elsewhere with MAPQ >= 20 0 unchanged. BRCA1/2 set
   unchanged.
+- Faster start and end, same output byte for byte: the 2 GB genome filter is mapped from its cache
+  instead of read (`PJALIGN_BLOOM_MAP=0`: read), the k-mers of the panel index are collected in
+  parallel, and SAM records are sorted and formatted in parallel. One pair: 10.3 / 12.4 s -> 4.5 /
+  5.1 s. Whole-genome set, same run: 76.2 / 71.8 s -> 63.4 / 65.8 s, 239 / 233 -> 215 / 223 CPU-s.
 - pjalign-validate `resolve`: reads whose origin has a copy within 2 bases where some tool placed
   them cannot be placed by any aligner; `eval --exclude` leaves them out (13,604 of 1,268,030 in
   the whole-genome set, mostly LPA KIV-2 and MHC duplications). It also marks reads from elsewhere

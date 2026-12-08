@@ -327,7 +327,23 @@ fn write_set(path: &str, sig: u64, set: &AHashSet<u64>) {
 /// three hashes (2 GB, about 5 % false positives for 2.9 billion k-mers). A read placed in the panel
 /// whose differences from its place there are found as exact 31-mers elsewhere in the genome comes
 /// from that other copy; a true variant of the sample gives 31-mers that the genome does not have.
-pub static ELSEWHERE: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+pub static ELSEWHERE: std::sync::OnceLock<Words> = std::sync::OnceLock::new();
+
+/// a table of words, in memory or mapped from its cache file (read only)
+pub enum Words {
+    Owned(Vec<u64>),
+    Mapped(&'static [u64]),
+}
+
+impl std::ops::Deref for Words {
+    type Target = [u64];
+    fn deref(&self) -> &[u64] {
+        match self {
+            Words::Owned(v) => v,
+            Words::Mapped(s) => s,
+        }
+    }
+}
 const BLOOM_BITS: u32 = 34;
 static ELSEWHERE_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE", "").map_or(true, |v| v != "0"));
 
@@ -367,6 +383,7 @@ fn zeroed_huge(n: usize) -> Vec<u64> {
     }
     v
 }
+static BLOOM_MAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_BLOOM_MAP", "").map_or(true, |v| v != "0"));
 static HUGE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HUGE", "").map_or(true, |v| v != "0"));
 
 fn zeroed_huge_atomic(n: usize) -> Vec<std::sync::atomic::AtomicU64> {
@@ -376,7 +393,7 @@ fn zeroed_huge_atomic(n: usize) -> Vec<std::sync::atomic::AtomicU64> {
 }
 
 /// build (once, cached as REF.<suffix>.bloom) the filter of genome 31-mers outside `panel`
-fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) -> io::Result<Vec<u64>> {
+fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) -> io::Result<Words> {
     let sig: u64 = panel.iter().fold(0xB100u64, |a, (c, s, e)| {
         let x = c.bytes().fold(*s ^ (*e << 20), |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
         a.wrapping_add(x.wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -387,10 +404,23 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
         use std::io::Read;
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_ok() && u64::from_le_bytes(head) == sig {
+            // mapped instead of read (2 GB, 4 s at start): pages come in as lookups touch them
+            #[cfg(unix)]
+            if *BLOOM_MAP && f.metadata().map(|m| m.len()).unwrap_or(0) == 8 + words as u64 * 8 {
+                use std::os::fd::AsRawFd;
+                let len = 8 + words * 8;
+                let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0) };
+                if p != libc::MAP_FAILED {
+                    unsafe { libc::madvise(p, len, libc::MADV_WILLNEED) };
+                    // the mapping lives as long as the process; the file header is 8 bytes, so the words stay aligned
+                    let sl = unsafe { std::slice::from_raw_parts((p as *const u8).add(8) as *const u64, words) };
+                    return Ok(Words::Mapped(sl));
+                }
+            }
             let mut v = zeroed_huge(words);
             let buf = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, words * 8) };
             if f.read_exact(buf).is_ok() {
-                return Ok(v);
+                return Ok(Words::Owned(v));
             }
         }
     }
@@ -434,7 +464,7 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
     if std::fs::write(&path, out).is_err() {
         eprintln!("pjalign: could not write {path} (continuing)");
     }
-    Ok(v)
+    Ok(Words::Owned(v))
 }
 
 /// does the read match another copy of the genome, outside the panel, better than its place `p`?

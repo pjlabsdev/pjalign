@@ -281,10 +281,24 @@ pub struct Index {
 impl Index {
     pub fn new(names: Vec<String>, seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
         let seqs: Vec<Vec<u8>> = seqs.into_iter().map(|s| s.to_ascii_uppercase()).collect();
-        let mut all: Vec<(u64, u32, u32)> = Vec::with_capacity(seqs.iter().map(|s| s.len()).sum());
-        for (si, s) in seqs.iter().enumerate() {
-            kmers(s, opts.k, |v, i| all.push((v, si as u32, i as u32)));
-        }
+        let all: Vec<(u64, u32, u32)> = {
+            use rayon::prelude::*;
+            let parts: Vec<Vec<(u64, u32, u32)>> = seqs
+                .par_iter()
+                .enumerate()
+                .map(|(si, s)| {
+                    let mut v = Vec::with_capacity(s.len());
+                    kmers(s, opts.k, |x, i| v.push((x, si as u32, i as u32)));
+                    v
+                })
+                .collect();
+            let mut all = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+            for p in parts {
+                all.extend(p);
+            }
+            all
+        };
+        let mut all = all;
         {
             use rayon::slice::ParallelSliceMut;
             all.par_sort_unstable();

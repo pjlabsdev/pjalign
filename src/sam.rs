@@ -239,41 +239,62 @@ pub fn write_sam(w: &mut dyn Write, contigs: &[(String, u64)], recs: &[Rec], pg:
         writeln!(w, "@SQ\tSN:{n}\tLN:{l}")?;
     }
     writeln!(w, "@PG\tID:{0}\tPN:{0}\tVN:{1}", pg.0, pg.1)?;
-    for r in recs {
-        let cig: String = if r.cigar.is_empty() { "*".into() } else { r.cigar.iter().map(|(n, c)| format!("{n}{c}")).collect() };
-        let rnext = match r.mate_tid {
-            Some(t) if t == r.tid => "=".to_string(),
-            Some(t) => contigs[t].0.clone(),
-            None => "*".to_string(),
-        };
-        let qual: String = if r.qual.is_empty() { "*".into() } else { r.qual.iter().map(|&q| (q + 33) as char).collect() };
-        write!(
-            w,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            String::from_utf8_lossy(&r.name),
-            r.flag,
-            contigs[r.tid].0,
-            r.pos + 1,
-            r.mapq,
-            cig,
-            rnext,
-            if r.mate_tid.is_some() { r.mate_pos + 1 } else { 0 },
-            r.tlen,
-            String::from_utf8_lossy(&r.seq),
-            qual
-        )?;
-        if r.flag & 0x4 == 0 {
-            write!(w, "\tNM:i:{}", r.nm)?;
+    // records are formatted in parallel chunks and written in order (same bytes)
+    use rayon::prelude::*;
+    for chunk in recs.chunks(1 << 16) {
+        let parts: Vec<Vec<u8>> = chunk
+            .par_chunks(4096)
+            .map(|c| {
+                let mut buf: Vec<u8> = Vec::with_capacity(c.len() * 400);
+                for r in c {
+                    sam_line(&mut buf, contigs, r).expect("writing to memory");
+                }
+                buf
+            })
+            .collect();
+        for p in parts {
+            w.write_all(&p)?;
         }
-        if let Some(sa) = &r.sa {
-            write!(w, "\tSA:Z:{sa}")?;
-        }
-        writeln!(w)?;
     }
+    Ok(())
+}
+
+fn sam_line(w: &mut Vec<u8>, contigs: &[(String, u64)], r: &Rec) -> io::Result<()> {
+    let r = r;
+    let cig: String = if r.cigar.is_empty() { "*".into() } else { r.cigar.iter().map(|(n, c)| format!("{n}{c}")).collect() };
+    let rnext = match r.mate_tid {
+        Some(t) if t == r.tid => "=".to_string(),
+        Some(t) => contigs[t].0.clone(),
+        None => "*".to_string(),
+    };
+    let qual: String = if r.qual.is_empty() { "*".into() } else { r.qual.iter().map(|&q| (q + 33) as char).collect() };
+    write!(
+        w,
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        String::from_utf8_lossy(&r.name),
+        r.flag,
+        contigs[r.tid].0,
+        r.pos + 1,
+        r.mapq,
+        cig,
+        rnext,
+        if r.mate_tid.is_some() { r.mate_pos + 1 } else { 0 },
+        r.tlen,
+        String::from_utf8_lossy(&r.seq),
+        qual
+    )?;
+    if r.flag & 0x4 == 0 {
+        write!(w, "\tNM:i:{}", r.nm)?;
+    }
+    if let Some(sa) = &r.sa {
+        write!(w, "\tSA:Z:{sa}")?;
+    }
+    writeln!(w)?;
     Ok(())
 }
 
 /// the coordinate order of the BAM output (unmapped mates sit at their partner, after it)
 pub fn sort(recs: &mut [Rec]) {
-    recs.sort_by(|a, b| (a.tid, a.pos, a.flag & 0x4, &a.name).cmp(&(b.tid, b.pos, b.flag & 0x4, &b.name)));
+    use rayon::slice::ParallelSliceMut;
+    recs.par_sort_by(|a, b| (a.tid, a.pos, a.flag & 0x4, &a.name).cmp(&(b.tid, b.pos, b.flag & 0x4, &b.name)));
 }
