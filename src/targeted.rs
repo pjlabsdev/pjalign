@@ -1295,10 +1295,19 @@ impl Panel {
         // score of a pair of places; a mate without a place is rescued next to the other one
         type Pl = Option<(bool, i64)>;
         let memo: std::cell::RefCell<Vec<((usize, bool, i64), (i32, Pl))>> = std::cell::RefCell::new(vec![]);
+        let memo_at: std::cell::RefCell<Vec<((usize, bool, i64), i32)>> = std::cell::RefCell::new(vec![]);
         let pair_full = |a: Pl, b: Pl| -> (i32, i64, Pl, Pl) {
             let one = |k: usize, me: Pl, other: Pl| -> (i32, Pl) {
                 match (me, other) {
-                    (Some((rev, d)), _) => (g.score_at(q[k].0, q[k].1, rev, d, sc), me),
+                    (Some((rev, d)), _) => {
+                        let key = (k, rev, d);
+                        if let Some(&(_, v)) = memo_at.borrow().iter().find(|m| m.0 == key) {
+                            return (v, me);
+                        }
+                        let v = g.score_at(q[k].0, q[k].1, rev, d, sc);
+                        memo_at.borrow_mut().push((key, v));
+                        (v, me)
+                    }
                     // the mate lies downstream of a forward partner, upstream of a reverse one
                     (None, Some((rev, d))) => {
                         let key = (k, rev, d);

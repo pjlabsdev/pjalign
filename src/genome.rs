@@ -489,6 +489,48 @@ pub fn band_score(q: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) -> i32 
     best
 }
 
+/// band_score without the dynamic programming where that is exact: the ungapped local score on the
+/// diagonal itself, when no gapped path (at most a*|q| - gap open) and no other diagonal of the band
+/// (at most a * its matches) can reach it; None otherwise
+pub fn band_score_fast(q: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) -> Option<i32> {
+    let n = q.len() as i64;
+    let m = r.len() as i64;
+    let gapped = sc.a * n as i32 - (sc.q + sc.e);
+    let (mut cur, mut u) = (0i32, 0i32);
+    for i in 0..n {
+        let j = i + off;
+        if j < 0 || j >= m {
+            cur = 0;
+            continue;
+        }
+        let (qi, x) = (q[i as usize], r[j as usize]);
+        let s = if qi == b'N' || x == b'N' { -1 } else if qi == x { sc.a } else { -sc.b };
+        cur = (cur + s).max(0);
+        u = u.max(cur);
+    }
+    if u < gapped {
+        return None;
+    }
+    for t in -w..=w {
+        if t == 0 {
+            continue;
+        }
+        let lo = (-(off + t)).max(0);
+        let hi = (m - off - t).min(n);
+        if hi <= lo {
+            continue;
+        }
+        let (qs, rs) = (&q[lo as usize..hi as usize], &r[(lo + off + t) as usize..(hi + off + t) as usize]);
+        let mt = qs.iter().zip(rs).filter(|(a, b)| a == b && **a != b'N').count() as i32;
+        if sc.a * mt > u {
+            return None;
+        }
+    }
+    Some(u)
+}
+
+static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FAST", "").map_or(true, |v| v != "0"));
+
 /// scale of the quality-aware score (one point of the plain score)
 pub const QSCALE: i32 = 16;
 
@@ -573,6 +615,11 @@ impl Genome {
         let off = d - a; // j - i on the diagonal
         if *BAND_OLD {
             return aln::local_band(qq, &r, off - PAD, off + PAD, sc).0;
+        }
+        if *FAST {
+            if let Some(v) = band_score_fast(qq, &r, off, *BAND_W, sc) {
+                return v;
+            }
         }
         band_score(qq, &r, off, *BAND_W, sc)
     }
@@ -741,6 +788,37 @@ mod tests {
         d.remove(75);
         // one deleted base: 149 matches, gap 12 + 2
         assert_eq!(band_score(&d, &r, 20, 8, &sc), 298 - 14);
+    }
+
+    #[test]
+    fn band_score_fast_agrees_where_it_answers() {
+        let sc = aln::Opts::sr().sc;
+        let r = rnd(400, 7);
+        let mut seed = 11u64;
+        let mut hits = 0;
+        for k in 0..2000 {
+            let mut q = r[100..250].to_vec();
+            for _ in 0..(k % 4) {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let i = (seed >> 33) as usize % q.len();
+                q[i] = b"ACGT"[(seed >> 20) as usize % 4];
+            }
+            if k % 7 == 0 {
+                q.remove(60);
+            }
+            let off = 100 + (k as i64 % 5) - 2;
+            if let Some(v) = band_score_fast(&q, &r, off, 12, &sc) {
+                assert_eq!(v, band_score(&q, &r, off, 12, &sc));
+                hits += 1;
+            }
+        }
+        // a tandem repeat: the shifted diagonal matches better
+        let rep: Vec<u8> = b"ACGTTGCA".iter().cycle().take(300).copied().collect();
+        let mut q = rep[50..200].to_vec();
+        q[3] = b'A';
+        let v = band_score_fast(&q, &rep, 50 + 8, 12, &sc);
+        assert!(v.is_none() || v == Some(band_score(&q, &rep, 58, 12, &sc)));
+        assert!(hits > 100);
     }
 
     #[test]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Faster whole-genome check, same output: the banded score is the ungapped one on the diagonal
+  where no gap and no other diagonal can reach it (`PJALIGN_G_FAST=0` off), and each place is
+  scored once per pair. Scoring 39.9 -> 21.8 CPU-s on the hard set, run 224 -> 210 CPU-s.
 - Whole-genome check: a close call (a place outside ties with the place in the targets or beats
   it by at most the margin) is decided by a quality-aware score of both places, where a mismatch
   on a low base quality costs less (`PJALIGN_G_QUAL`, the pair is left out when outside scores
