@@ -76,6 +76,9 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_G_FAST=0` | always the banded dynamic programming in the whole-genome check (same output, slower) |
 | `PJALIGN_SMALL_INDEX=n` | indexes under n bytes (262144) are built in the calling thread |
 | `PJALIGN_EXT16=0` | extension always in 32-bit lanes (same output, slower) |
+| `PJALIGN_G_BLIND=n` | a whole-genome check that found no place at all looks again with minimizers up to n (20000) copies (0 = off) |
+| `PJALIGN_EMPTY_OCC=n` / `PJALIGN_EMPTY_T=t` / `PJALIGN_EMPTY_CHAINS=c` | second try of an empty cheap-pass pair with at least t (100) target 31-mers per mate: anchor limit n (300, 0 = off), c (5) chains |
+| `PJALIGN_EMPTY_MARGIN=s` / `PJALIGN_EMPTY_GOCC=n` | such a pair stays when its target place beats every place outside by s (10) points, looked up with minimizers up to n copies |
 | `PJALIGN_G_DEBUG` | prints the scores of each whole-genome check (`gdb` lines) |
 | `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |

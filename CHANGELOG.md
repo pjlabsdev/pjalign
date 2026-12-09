@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Whole-genome check: when no place at all was found (every minimizer of both mates over the copy
+  limit, a young L1), one more tier with all minimizers of the index (`PJALIGN_G_BLIND`, 20000,
+  0 = off). Reads from elsewhere with MAPQ < 20 7 -> 5.
+- A pair of the cheap pass without any record whose mates are both (nearly) wholly target 31-mers
+  (`PJALIGN_EMPTY_T`, 100) is aligned once more with an anchor limit of `PJALIGN_EMPTY_OCC` (300,
+  0 = off) and `PJALIGN_EMPTY_CHAINS` (5) chains: the limit hid the target copy of repeats with many
+  decoy copies. Such a pair stays only when the whole-genome check, with all minimizers
+  (`PJALIGN_EMPTY_GOCC`), finds places outside and its place in the targets beats them by
+  `PJALIGN_EMPTY_MARGIN` (10) points. Not aligned 103 -> 101, reads from elsewhere unchanged,
+  0.5-3 % more CPU. 80 target 31-mers: 96 but 13 % more CPU; without the extra tier and margin
+  reads from elsewhere rose to 67.
 - Whole-genome check: a pair tied between its place in the targets and places outside (also by
   base quality) is left out from 6 equal places outside on (`PJALIGN_G_TIE_K`, was 80): reads from
   elsewhere with MAPQ < 20 62 -> 7, wrong with MAPQ < 20 40 -> 38, not aligned 74 -> 103 (minimap2:
