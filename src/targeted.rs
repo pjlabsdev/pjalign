@@ -675,6 +675,7 @@ static G_RESCUE_ANCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cr
 static G_RESCUE_SW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_RESCUE_SW", "").map_or(true, |v| v != "0"));
 static G_SEEN_IN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_SEEN_IN", "").map_or(true, |v| v != "0"));
 static G_EARLY: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_EARLY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+static G_QUAL: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_QUAL", "").ok().and_then(|v| v.parse().ok()).unwrap_or(16));
 static G_TIE_K: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_TIE_K", "").ok().and_then(|v| v.parse().ok()).unwrap_or(80));
 static G_WIN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_WIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(500));
 static G_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_G_DEBUG").is_ok());
@@ -1292,11 +1293,12 @@ impl Panel {
         };
         let same_contig = |a: i64, b: i64| g.contig_of(a.max(0) as u64) == g.contig_of(b.max(0) as u64);
         // score of a pair of places; a mate without a place is rescued next to the other one
-        let memo: std::cell::RefCell<Vec<((usize, bool, i64), i32)>> = std::cell::RefCell::new(vec![]);
-        let pair_score = |a: Option<(bool, i64)>, b: Option<(bool, i64)>| -> (i32, i64) {
-            let one = |k: usize, me: Option<(bool, i64)>, other: Option<(bool, i64)>| -> i32 {
+        type Pl = Option<(bool, i64)>;
+        let memo: std::cell::RefCell<Vec<((usize, bool, i64), (i32, Pl))>> = std::cell::RefCell::new(vec![]);
+        let pair_full = |a: Pl, b: Pl| -> (i32, i64, Pl, Pl) {
+            let one = |k: usize, me: Pl, other: Pl| -> (i32, Pl) {
                 match (me, other) {
-                    (Some((rev, d)), _) => g.score_at(q[k].0, q[k].1, rev, d, sc),
+                    (Some((rev, d)), _) => (g.score_at(q[k].0, q[k].1, rev, d, sc), me),
                     // the mate lies downstream of a forward partner, upstream of a reverse one
                     (None, Some((rev, d))) => {
                         let key = (k, rev, d);
@@ -1322,27 +1324,45 @@ impl Panel {
                                 i = j;
                             }
                             match best {
-                                Some((_, dd)) => g.score_at(q[k].0, q[k].1, !rev, dd, sc),
-                                None if *G_RESCUE_SW => g.rescue(q[k].0, q[k].1, !rev, lo, hi, sc).0,
-                                None => 0,
+                                Some((_, dd)) => (g.score_at(q[k].0, q[k].1, !rev, dd, sc), Some((!rev, dd))),
+                                None if *G_RESCUE_SW => (g.rescue(q[k].0, q[k].1, !rev, lo, hi, sc).0, None),
+                                None => (0, None),
                             }
                         } else {
-                            g.rescue(q[k].0, q[k].1, !rev, lo, hi, sc).0
+                            (g.rescue(q[k].0, q[k].1, !rev, lo, hi, sc).0, None)
                         };
                         memo.borrow_mut().push((key, v));
                         v
                     }
-                    _ => 0,
+                    _ => (0, None),
                 }
             };
-            let s = one(0, a, b) + one(1, b, a);
-            (s, a.or(b).map_or(0, |p| p.1))
+            let (u, v) = (one(0, a, b), one(1, b, a));
+            (u.0 + v.0, a.or(b).map_or(0, |p| p.1), u.1, v.1)
+        };
+        let pair_score = |a: Pl, b: Pl| -> (i32, i64) {
+            let r = pair_full(a, b);
+            (r.0, r.1)
+        };
+        // quality-aware score of a pair of places (a mismatch at a low base quality costs less);
+        // a mate without a place keeps its plain score, scaled
+        let qual_score = |a: Pl, b: Pl| -> i32 {
+            let (_, _, u, v) = pair_full(a, b);
+            let mut t = 0;
+            for (k, pl, z) in [(0usize, u, x), (1usize, v, y)] {
+                t += match pl {
+                    Some((rev, d)) => g.score_at_q(q[k].0, q[k].1, &z.qual, rev, d, sc),
+                    None => 0,
+                };
+            }
+            t
         };
         let (pa, pb) = (p1.and_then(diag), p2.and_then(diag));
         let s_panel = pair_score(pa, pb).0;
         let mut an = vec![];
         let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
         let mut ties_out: Vec<i64> = Vec::new();
+        let (mut in_pair, mut out_pair): ((Pl, Pl), (Pl, Pl)) = ((pa, pb), (None, None));
         // tiers of the copy limit: most pairs from elsewhere show their place with few copies; a pair
         // of a high-copy repeat (Alu, L1) needs its minimizers with up to PJALIGN_G_OCC_HI copies
         let tiers: Vec<usize> = if *G_OCC_HI > *G_OCC { vec![*G_OCC, *G_OCC_HI] } else { vec![*G_OCC] };
@@ -1402,12 +1422,17 @@ impl Panel {
                 continue;
             }
             *n += 1;
-            let (s, d) = pair_score(a.map(|p| (p.rev, p.d)), b.map(|p| (p.rev, p.d)));
+            let (pa_, pb_) = (a.map(|p| (p.rev, p.d)), b.map(|p| (p.rev, p.d)));
+            let (s, d) = pair_score(pa_, pb_);
             if ins {
-                best_in = best_in.max(s);
+                if s > best_in {
+                    best_in = s;
+                    in_pair = (pa_, pb_);
+                }
             } else if s > best_out {
                 best_out = s;
                 at_out = d;
+                out_pair = (pa_, pb_);
                 ties_out.clear();
                 ties_out.push(d);
             } else if s == best_out && ties_out.iter().all(|&t| (t - d).abs() > 500) {
@@ -1424,7 +1449,19 @@ impl Panel {
             break;
         }
         }
-        best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K)
+        if best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K) {
+            return true;
+        }
+        // close call (tie or inside the margin): the base qualities decide; sequencing errors sit
+        // on low qualities, differences between copies on any
+        if *G_QUAL >= 0 && best_out > 0 && best_out >= best_in && out_pair.0.or(out_pair.1).is_some() {
+            let (qi, qo) = (qual_score(in_pair.0, in_pair.1), qual_score(out_pair.0, out_pair.1));
+            if *G_DEBUG {
+                eprintln!("gq\t{}\t{best_in}\t{best_out}\t{qi}\t{qo}", x.name);
+            }
+            return qo > qi + *G_QUAL;
+        }
+        false
     }
 }
 

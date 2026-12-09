@@ -489,7 +489,70 @@ pub fn band_score(q: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) -> i32 
     best
 }
 
+/// scale of the quality-aware score (one point of the plain score)
+pub const QSCALE: i32 = 16;
+
+/// band_score with the mismatch cost scaled by the base quality (full cost from phred 30 up):
+/// a sequencing error usually sits on a low quality, a difference between copies on any
+pub fn band_score_q(q: &[u8], qual: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) -> i32 {
+    const NEG: i32 = i32::MIN / 4;
+    let wd = (2 * w + 1) as usize;
+    let (oe, e) = ((sc.q + sc.e) * QSCALE, sc.e * QSCALE);
+    let mut hp = vec![0i32; wd + 1];
+    let mut fp = vec![NEG; wd + 1];
+    let mut hc = vec![0i32; wd + 1];
+    let mut fc = vec![NEG; wd + 1];
+    let m = r.len() as i64;
+    let mut best = 0;
+    for (i, &qi) in q.iter().enumerate() {
+        let qv = qual.get(i).map_or(30, |&v| v.min(30) as i32);
+        let mm = (sc.b * QSCALE * qv + 15) / 30;
+        let mut ev = NEG;
+        let mut hl = 0i32;
+        for ti in 0..wd {
+            let j = i as i64 + off + ti as i64 - w;
+            if j < 0 || j >= m {
+                hc[ti] = 0;
+                fc[ti] = NEG;
+                hl = 0;
+                ev = NEG;
+                continue;
+            }
+            let x = r[j as usize];
+            let s = if qi == b'N' || x == b'N' { -QSCALE } else if qi == x { sc.a * QSCALE } else { -mm };
+            let dg = hp[ti] + s;
+            let f = (hp[ti + 1] - oe).max(fp[ti + 1] - e);
+            ev = (hl - oe).max(ev - e);
+            let h = dg.max(f).max(ev).max(0);
+            hc[ti] = h;
+            fc[ti] = f;
+            hl = h;
+            best = best.max(h);
+        }
+        hc[wd] = 0;
+        fc[wd] = NEG;
+        std::mem::swap(&mut hp, &mut hc);
+        std::mem::swap(&mut fp, &mut fc);
+    }
+    best
+}
+
 impl Genome {
+    /// quality-aware score of q (read orientation, qual in read orientation) at diagonal d on strand rev
+    pub fn score_at_q(&self, q: &[u8], qrc: &[u8], qual: &[u8], rev: bool, d: i64, sc: &aln::Score) -> i32 {
+        let qq = if rev { qrc } else { q };
+        let qv: Vec<u8> = if rev { qual.iter().rev().copied().collect() } else { qual.to_vec() };
+        let c = self.contig_of(d.max(0) as u64);
+        let (cs, ce) = (self.starts[c] as i64, (self.starts[c] + self.lens[c]) as i64);
+        let a = (d - PAD).max(cs);
+        let b = (d + qq.len() as i64 + PAD).min(ce);
+        if b <= a {
+            return 0;
+        }
+        let r = self.bases(a as u64, b as u64);
+        band_score_q(qq, &qv, &r, d - a, *BAND_W, sc)
+    }
+
     /// score of q (read orientation) aligned at diagonal d on strand rev, banded
     pub fn score_at(&self, q: &[u8], qrc: &[u8], rev: bool, d: i64, sc: &aln::Score) -> i32 {
         let t = std::time::Instant::now();

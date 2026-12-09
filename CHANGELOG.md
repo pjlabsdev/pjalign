@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Whole-genome check: a close call (a place outside ties with the place in the targets or beats
+  it by at most the margin) is decided by a quality-aware score of both places, where a mismatch
+  on a low base quality costs less (`PJALIGN_G_QUAL`, the pair is left out when outside scores
+  more than 16 sixteenths of a point higher, -1 = off). Reads from elsewhere with MAPQ < 20
+  94 -> 62, every other number unchanged; 8: also 62 but not aligned 74 -> 75.
 - Whole-genome check: a pair that fits a place outside the targets exactly as well as its place in
   them is left out when at least 80 distinct places outside fit equally well (`PJALIGN_G_TIE_K`,
   0 = off): such a pair comes from the targets with a chance of about 1 in 80. Reads from
