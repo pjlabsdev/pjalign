@@ -675,6 +675,7 @@ static G_RESCUE_ANCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cr
 static G_RESCUE_SW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_RESCUE_SW", "").map_or(true, |v| v != "0"));
 static G_SEEN_IN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_SEEN_IN", "").map_or(true, |v| v != "0"));
 static G_EARLY: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_EARLY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+static G_TIE_K: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_TIE_K", "").ok().and_then(|v| v.parse().ok()).unwrap_or(80));
 static G_WIN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_WIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(500));
 static G_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_G_DEBUG").is_ok());
 pub static G_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1341,6 +1342,7 @@ impl Panel {
         let s_panel = pair_score(pa, pb).0;
         let mut an = vec![];
         let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
+        let mut ties_out: Vec<i64> = Vec::new();
         // tiers of the copy limit: most pairs from elsewhere show their place with few copies; a pair
         // of a high-copy repeat (Alu, L1) needs its minimizers with up to PJALIGN_G_OCC_HI copies
         let tiers: Vec<usize> = if *G_OCC_HI > *G_OCC { vec![*G_OCC, *G_OCC_HI] } else { vec![*G_OCC] };
@@ -1406,11 +1408,15 @@ impl Panel {
             } else if s > best_out {
                 best_out = s;
                 at_out = d;
+                ties_out.clear();
+                ties_out.push(d);
+            } else if s == best_out && ties_out.iter().all(|&t| (t - d).abs() > 500) {
+                ties_out.push(d);
             }
         }
         if *G_DEBUG {
             let c = g.contig_of(at_out.max(0) as u64);
-            eprintln!("gdb\t{}\t{s_panel}\t{best_in}\t{best_out}\t{}:{}\t{}\t{}\t{}", x.name, g.names[c], at_out - g.starts[c] as i64, l1.len(), l2.len(), cands.len());
+            eprintln!("gdb\t{}\t{s_panel}\t{best_in}\t{best_out}\t{}:{}\t{}\t{}\t{}\t{}", x.name, g.names[c], at_out - g.starts[c] as i64, l1.len(), l2.len(), cands.len(), ties_out.len());
         }
         // a lower tier decides only when it also saw a place in the targets: else the pair's own
         // copy may be one of the high-copy minimizers that the next tier looks at
@@ -1418,7 +1424,7 @@ impl Panel {
             break;
         }
         }
-        best_out > best_in + *G_MARGIN
+        best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K)
     }
 }
 

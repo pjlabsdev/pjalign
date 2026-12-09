@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Whole-genome check: a pair that fits a place outside the targets exactly as well as its place in
+  them is left out when at least 80 distinct places outside fit equally well (`PJALIGN_G_TIE_K`,
+  0 = off): such a pair comes from the targets with a chance of about 1 in 80. Reads from
+  elsewhere with MAPQ < 20 120 -> 94, every other number unchanged. 50: 70 but not aligned
+  74 -> 75; 15: 46 but 76.
 - Whole-genome check: for a mate in a repeat, its 500 best places outside the targets are paired
   with places of the other mate in the insert window found through the minimizer index
   (`PJALIGN_G_WIN`, 0 = off): reads from elsewhere with MAPQ < 20 318 -> 120, every other number
