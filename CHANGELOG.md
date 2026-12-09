@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Faster whole-genome check, same output: where the band lies inside the reference window, a row
+  of the banded scoring is computed elementwise and the gaps in the read in one short scan
+  (scoring 21.8 -> 13.8 CPU-s, run 211 -> 191 CPU-s in A/B).
 - Faster whole-genome check, same output: the banded score is the ungapped one on the diagonal
   where no gap and no other diagonal can reach it (`PJALIGN_G_FAST=0` off), and each place is
   scored once per pair. Scoring 39.9 -> 21.8 CPU-s on the hard set, run 224 -> 210 CPU-s.

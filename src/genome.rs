@@ -529,6 +529,49 @@ pub fn band_score_fast(q: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) ->
     Some(u)
 }
 
+/// band_score when the whole band lies inside r (no edge handling): the diagonal and vertical moves
+/// of a row elementwise (vectorized), the horizontal moves in one short scan; same result
+pub fn band_score_inner(q: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) -> i32 {
+    const NEG: i16 = -16384;
+    const MAXW: usize = 64;
+    let wd = (2 * w + 1) as usize;
+    debug_assert!(q.len() < 4000 && wd < MAXW && off - w >= 0 && q.len() as i64 - 1 + off + w < r.len() as i64);
+    let (oe, e) = ((sc.q + sc.e) as i16, sc.e as i16);
+    let (sa, sb) = (sc.a as i16, -sc.b as i16);
+    let mut hp = [0i16; MAXW];
+    let mut fp = [NEG; MAXW];
+    let mut h0 = [0i16; MAXW];
+    let mut fc = [NEG; MAXW];
+    let mut best = 0i16;
+    for (i, &qi) in q.iter().enumerate() {
+        let base = (i as i64 + off - w) as usize;
+        let rr = &r[base..base + wd];
+        let qn = qi == b'N';
+        for t in 0..wd {
+            let x = rr[t];
+            let s = if qn || x == b'N' { -1 } else if qi == x { sa } else { sb };
+            let dg = hp[t] + s;
+            let f = (hp[t + 1] - oe).max(fp[t + 1] - e);
+            h0[t] = dg.max(f).max(0);
+            fc[t] = f;
+        }
+        let mut ev = NEG;
+        let mut hl = 0i16;
+        for t in 0..wd {
+            ev = (hl - oe).max(ev - e);
+            let h = h0[t].max(ev);
+            h0[t] = h;
+            hl = h;
+            best = best.max(h);
+        }
+        hp[..wd].copy_from_slice(&h0[..wd]);
+        hp[wd] = 0;
+        fp[..wd].copy_from_slice(&fc[..wd]);
+        fp[wd] = NEG;
+    }
+    best as i32
+}
+
 static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FAST", "").map_or(true, |v| v != "0"));
 
 /// scale of the quality-aware score (one point of the plain score)
@@ -621,7 +664,11 @@ impl Genome {
                 return v;
             }
         }
-        band_score(qq, &r, off, *BAND_W, sc)
+        let w = *BAND_W;
+        if *FAST && 2 * w + 1 < 64 && qq.len() < 4000 && off - w >= 0 && qq.len() as i64 - 1 + off + w < r.len() as i64 {
+            return band_score_inner(qq, &r, off, w, sc);
+        }
+        band_score(qq, &r, off, w, sc)
     }
 
     /// diagonals of q's minimizers (any copy count) on strand rev with the position in [lo, hi):
@@ -811,6 +858,7 @@ mod tests {
                 assert_eq!(v, band_score(&q, &r, off, 12, &sc));
                 hits += 1;
             }
+            assert_eq!(band_score_inner(&q, &r, off, 12, &sc), band_score(&q, &r, off, 12, &sc));
         }
         // a tandem repeat: the shifted diagonal matches better
         let rep: Vec<u8> = b"ACGTTGCA".iter().cycle().take(300).copied().collect();
