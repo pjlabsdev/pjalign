@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extension in 16-bit lanes where that is exact (lengths and costs keep every value far from the
+  16-bit limits, see `fits16`; `PJALIGN_EXT16=0` off): twice the cells per instruction, same output
+  (self-checks against the row-wise version pass). Extension 38 -> 25 CPU-s on the hard set, run
+  about 8-12 % less CPU in A/B.
 - Duplicate marking in parallel (records grouped by a sorted name order instead of hash maps of
   copied names), and the records and indexes are not freed before the process ends: same output,
   about 2 s less wall time at the end of a run on the hard set.
