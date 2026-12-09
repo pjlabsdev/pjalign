@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Whole-genome check: for a mate in a repeat, its 500 best places outside the targets are paired
+  with places of the other mate in the insert window found through the minimizer index
+  (`PJALIGN_G_WIN`, 0 = off): reads from elsewhere with MAPQ < 20 318 -> 120, every other number
+  unchanged, CPU unchanged within noise. 200: 148, 1000 and 2000: 116 at 6-9 % more CPU.
 - Whole-genome check: 128 places scored per side instead of 8 (`PJALIGN_G_CANDS`), and a pair is
   left out only when a place outside beats its place in the targets by more than 8 points
   (`PJALIGN_G_MARGIN`, under one mismatch): reads from elsewhere with MAPQ < 20 381 -> 318, every

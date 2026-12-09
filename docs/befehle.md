@@ -70,6 +70,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_G_EARLY=s` | the first tier leaves a pair out without a place in the targets only by more than s (40) points |
 | `PJALIGN_G_MARGIN=s` | a pair is left out when a place outside the targets scores more than s (8) above its place in them |
 | `PJALIGN_G_CANDS=n` / `PJALIGN_G_IN=n` / `PJALIGN_G_BAND=w` | places scored per side (128), single-mate places in the targets (8), band of the scoring (12) |
+| `PJALIGN_G_WIN=n` | places outside the targets per repeat mate whose partner is looked up in the insert window (500, 0 = off) |
 | `PJALIGN_G_DEBUG` | prints the scores of each whole-genome check (`gdb` lines) |
 | `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |

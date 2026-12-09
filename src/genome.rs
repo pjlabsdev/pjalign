@@ -550,6 +550,61 @@ impl Genome {
         out
     }
 
+    /// the copies of each minimizer of q (any copy count kept in the index): (first, end, k-mer
+    /// index, strand), for many window lookups of one read (`runs_in`)
+    pub fn runs(&self, q: &[u8]) -> Vec<(usize, usize, usize, bool)> {
+        let mut h = vec![];
+        khashes(q, &mut h);
+        let w = (*GW).min(h.len().max(1));
+        let mut ms: Vec<(u64, usize, bool)> = vec![];
+        minimizers(&h, w, 0, h.len(), |x, i, st| ms.push((x, i, st)));
+        let mut out = vec![];
+        for (x, qi, qs) in ms {
+            let b = (x >> (64 - B)) as usize;
+            let (blo, bhi) = (self.bk[b] as usize, self.bk[b + 1] as usize);
+            let c = ((x >> (64 - B - 15)) & 0x7fff) as u16;
+            let ch = &self.chk[blo..bhi];
+            let s0 = blo + ch.partition_point(|&y| (y & 0x7fff) < c);
+            let s1 = blo + ch.partition_point(|&y| (y & 0x7fff) <= c);
+            if s0 < s1 {
+                out.push((s0, s1, qi, qs));
+            }
+        }
+        out
+    }
+
+    /// the best supported diagonal of a read (its `runs`) on strand rev_want with the position in
+    /// [lo, hi): (distinct minimizers, diagonal)
+    pub fn runs_in(&self, runs: &[(usize, usize, usize, bool)], qlen: usize, rev_want: bool, lo: i64, hi: i64) -> Option<(u32, i64)> {
+        let qlen = qlen as i64;
+        let mut ds: Vec<i64> = vec![];
+        for &(s0, s1, qi, qs) in runs {
+            let ps = &self.pos[s0..s1];
+            let (a, z) = (ps.partition_point(|&p| (p as i64) < lo - qlen), ps.partition_point(|&p| (p as i64) < hi + qlen));
+            for i in s0 + a..s0 + z {
+                let rel = (self.chk[i] >> 15 != 0) != qs;
+                if rel == rev_want {
+                    let qp = if rel { qlen - qi as i64 - K as i64 } else { qi as i64 };
+                    ds.push(self.pos[i] as i64 - qp);
+                }
+            }
+        }
+        ds.sort_unstable();
+        let mut best: Option<(u32, i64)> = None;
+        let mut i = 0;
+        while i < ds.len() {
+            let mut j = i + 1;
+            while j < ds.len() && ds[j] - ds[j - 1] <= 24 {
+                j += 1;
+            }
+            if best.is_none_or(|b| (j - i) as u32 > b.0) {
+                best = Some(((j - i) as u32, ds[i + (j - i) / 2]));
+            }
+            i = j;
+        }
+        best
+    }
+
     /// best local alignment of q on strand rev within [lo, hi) (same contig as lo): (score, diagonal)
     pub fn rescue(&self, q: &[u8], qrc: &[u8], rev: bool, lo: i64, hi: i64, sc: &aln::Score) -> (i32, i64) {
         let t = std::time::Instant::now();

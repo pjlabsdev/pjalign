@@ -675,6 +675,7 @@ static G_RESCUE_ANCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cr
 static G_RESCUE_SW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_RESCUE_SW", "").map_or(true, |v| v != "0"));
 static G_SEEN_IN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_SEEN_IN", "").map_or(true, |v| v != "0"));
 static G_EARLY: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_EARLY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+static G_WIN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_WIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(500));
 static G_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_G_DEBUG").is_ok());
 pub static G_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static G_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1368,6 +1369,24 @@ impl Panel {
             for want_in in [false, true] {
                 for p in l.iter().filter(|p| inside(p.d) == want_in).take(if want_in { *G_IN } else { 3 }) {
                     cands.push(if k == 0 { (p.n, Some(*p), None) } else { (p.n, None, Some(*p)) });
+                }
+            }
+        }
+        // last tier: places of the mate with many places (a repeat) paired with its partner's
+        // minimizers of any copy number inside the insert window (the partner's own places may all
+        // be over the copy limit)
+        if *G_WIN > 0 && ti + 1 == tiers.len() {
+            let ql = [x.seq.len() as i64, y.seq.len() as i64];
+            for (k, l) in [(0usize, &l1), (1usize, &l2)] {
+                let o = 1 - k;
+                let runs = g.runs(q[o].0);
+                for p in l.iter().filter(|p| !inside(p.d)).take(*G_WIN) {
+                    // the partner lies downstream of a forward place, upstream of a reverse one
+                    let (lo, hi) = if p.rev { (p.d + ql[k] - INS, p.d + ql[k]) } else { (p.d, p.d + INS) };
+                    if let Some((n, d)) = g.runs_in(&runs, q[o].0.len(), !p.rev, lo, hi) {
+                        let other = Place { rev: !p.rev, d, n };
+                        cands.push(if k == 0 { (p.n + n, Some(*p), Some(other)) } else { (p.n + n, Some(other), Some(*p)) });
+                    }
                 }
             }
         }
