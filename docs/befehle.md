@@ -63,6 +63,14 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_FB_NM=n` | the cheap pass leaves out a pair whose aligned mates all have n (5) or more differences (0 = off) |
 | `PJALIGN_FB_GONE=0`, `PJALIGN_FB_GONE_NM=n` | the cheap pass leaves out a pair that the genome test places outside the panel when its mates all have n (4) or more differences (0: keep it with MAPQ 0) |
 | `PJALIGN_PAIR_MQ=m` | a proper pair that beats the next pair by more than m (20) score points gets the MAPQ of that margin, even when each mate alone fits two copies (0 = off, as minimap2) |
+| `PJALIGN_GENOME=0` | no whole-genome check of unsure pairs (default on; the index `REF.pjalign-genome.w15c20000` is built once) |
+| `PJALIGN_GENOME_W=w` / `PJALIGN_GENOME_COPIES=n` | minimizer window (15) and copy limit (20,000) of the whole-genome index (own cache file each) |
+| `PJALIGN_G_MQ=q` | the whole-genome check looks at pairs with a mate below MAPQ q (20) |
+| `PJALIGN_G_OCC=n` / `PJALIGN_G_OCC_HI=m` | copy limits of the two tiers of the whole-genome check (200, 5,000) |
+| `PJALIGN_G_EARLY=s` | the first tier leaves a pair out without a place in the targets only by more than s (40) points |
+| `PJALIGN_G_MARGIN=s` | a pair is left out when a place outside the targets scores more than s (0) above its place in them |
+| `PJALIGN_G_CANDS=n` / `PJALIGN_G_IN=n` / `PJALIGN_G_BAND=w` | places scored per side (8), single-mate places in the targets (8), band of the scoring (12) |
+| `PJALIGN_G_DEBUG` | prints the scores of each whole-genome check (`gdb` lines) |
 | `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |
 | `PJALIGN_ALIGN_DM2=n`, `PJALIGN_ALIGN_OCC2=n` | pairs up to n (60) more decoy than target 31-mers are still placed, with one target chain and OCC2 (20) hits per k-mer (0 = off) |

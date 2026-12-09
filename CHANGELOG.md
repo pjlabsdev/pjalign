@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Whole-genome check (`src/genome.rs`): pairs with a mate below MAPQ 20 are aligned against an
+  index of the whole reference (canonical 19-mer minimizers, window 15, minimizers with more than
+  20,000 copies left out, 2-bit genome; built once, ~1.5 min and ~7 GB, cached as
+  `REF.pjalign-genome.w15c20000`, 3.5 GB, mapped from disk). A pair that fits a place outside the
+  targets better than its place in them is left out. Places come from both mates (all pairs of
+  places within 1,500 bases, a mate without a place of its own found through its minimizers inside
+  the insert window), first with minimizers up to 200 copies, then up to 5,000 (`PJALIGN_G_OCC`,
+  `PJALIGN_G_OCC_HI`); the first tier decides only when it also saw a place in the targets or the
+  margin is over 40 points (`PJALIGN_G_EARLY`). Each mate is scored by a banded local alignment
+  (band 12, `PJALIGN_G_BAND`). Hard set: reads from elsewhere placed into the regions with MAPQ < 20
+  28,205 -> 381 (minimap2 8), every other number unchanged (correct with MAPQ >= 20 1,247,788,
+  confidently wrong 1, not aligned 74, wrong with MAPQ < 20 40, from elsewhere with MAPQ >= 20 0);
+  BRCA1/2 set 244 -> 4, else unchanged. Cost on the same machine: 194 -> 224 CPU-s, 6.1 -> 9.0 GB.
+  `PJALIGN_GENOME=0`: as before, byte for byte. Rejected: up to 20,000 copies in the second tier
+  (115 from elsewhere, but 1 more read not aligned, 277 CPU-s); a single tier (316 CPU-s);
+  Smith-Waterman in the whole insert window for the mate (956 CPU-s).
 - The cheap pass for pairs without unique 31-mers leaves out pairs from copies the panel does not
   hold: all aligned mates with 5 or more differences (`PJALIGN_FB_NM`), or 4 or more and placed
   outside by the genome test (`PJALIGN_FB_GONE`, `PJALIGN_FB_GONE_NM`). Hard set: reads from

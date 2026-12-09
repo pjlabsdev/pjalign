@@ -213,7 +213,7 @@ fn main() {
             .unwrap_or_else(|e| fail(e));
             eprintln!("pjalign: {} read pairs, {} screened, {} aligned ({:.1} s)", c.pairs, c.screened, c.aligned, t0.elapsed().as_secs_f64());
             if std::env::var("PJALIGN_ALNSTAT").is_ok() {
-                eprintln!("pjalign: {}; pairs aligned again without the anchor limit {}; 61-mer tests {}", pjalign::aln::stat(), pjalign::targeted::OCC_RETRIES.load(std::sync::atomic::Ordering::Relaxed), pjalign::targeted::U61_CALLS.load(std::sync::atomic::Ordering::Relaxed));
+                eprintln!("pjalign: {}; pairs aligned again without the anchor limit {}; 61-mer tests {}; genome checks {}, left out {}; {}", pjalign::aln::stat(), pjalign::targeted::OCC_RETRIES.load(std::sync::atomic::Ordering::Relaxed), pjalign::targeted::U61_CALLS.load(std::sync::atomic::Ordering::Relaxed), pjalign::targeted::G_CHECKED.load(std::sync::atomic::Ordering::Relaxed), pjalign::targeted::G_DROPPED.load(std::sync::atomic::Ordering::Relaxed), pjalign::genome::prof());
             }
             if a.markdup {
                 sam::mark_duplicates(&mut recs);
