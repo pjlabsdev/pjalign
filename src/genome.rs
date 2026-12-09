@@ -742,4 +742,18 @@ mod tests {
         // one deleted base: 149 matches, gap 12 + 2
         assert_eq!(band_score(&d, &r, 20, 8, &sc), 298 - 14);
     }
+
+    #[test]
+    fn band_score_q_weights_mismatch_by_quality() {
+        let sc = aln::Opts::sr().sc;
+        let r = rnd(200, 5);
+        let mut q = r[20..170].to_vec();
+        let mut qual = vec![30u8; q.len()];
+        assert_eq!(band_score_q(&q, &qual, &r, 20, 8, &sc), 300 * QSCALE);
+        q[75] = if q[75] == b'A' { b'C' } else { b'A' };
+        // full cost at phred 30, a third at phred 10
+        assert_eq!(band_score_q(&q, &qual, &r, 20, 8, &sc), (298 - 8) * QSCALE);
+        qual[75] = 10;
+        assert_eq!(band_score_q(&q, &qual, &r, 20, 8, &sc), 298 * QSCALE - (8 * QSCALE * 10 + 15) / 30);
+    }
 }
