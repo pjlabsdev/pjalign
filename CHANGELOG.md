@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Whole-genome check: a pair tied between its place in the targets and places outside (also by
+  base quality) is left out from 6 equal places outside on (`PJALIGN_G_TIE_K`, was 80): reads from
+  elsewhere with MAPQ < 20 62 -> 7, wrong with MAPQ < 20 40 -> 38, not aligned 74 -> 103 (minimap2:
+  8, 216, 110), so every number of the hard set is now better than minimap2's. 80 keeps the
+  previous output; 8: 14 / 87; 3: 5 / 118; 1: 2 / 170.
 - Extension in 16-bit lanes where that is exact (lengths and costs keep every value far from the
   16-bit limits, see `fits16`; `PJALIGN_EXT16=0` off): twice the cells per instruction, same output
   (self-checks against the row-wise version pass). Extension 38 -> 25 CPU-s on the hard set, run

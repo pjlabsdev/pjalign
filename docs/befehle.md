@@ -71,7 +71,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_G_MARGIN=s` | a pair is left out when a place outside the targets scores more than s (8) above its place in them |
 | `PJALIGN_G_CANDS=n` / `PJALIGN_G_IN=n` / `PJALIGN_G_BAND=w` | places scored per side (128), single-mate places in the targets (8), band of the scoring (12) |
 | `PJALIGN_G_WIN=n` | places outside the targets per repeat mate whose partner is looked up in the insert window (500, 0 = off) |
-| `PJALIGN_G_TIE_K=n` | a pair tied between the targets and outside is left out when n (80) places outside tie (0 = off) |
+| `PJALIGN_G_TIE_K=n` | a pair tied between the targets and outside is left out when n (6) places outside tie (0 = off) |
 | `PJALIGN_G_QUAL=s` | close calls: left out when the quality-aware score outside is more than s/16 points higher (16, -1 = off) |
 | `PJALIGN_G_FAST=0` | always the banded dynamic programming in the whole-genome check (same output, slower) |
 | `PJALIGN_SMALL_INDEX=n` | indexes under n bytes (262144) are built in the calling thread |
