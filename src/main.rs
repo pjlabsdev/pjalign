@@ -218,7 +218,15 @@ fn main() {
             if a.markdup {
                 sam::mark_duplicates(&mut recs);
             }
+            let stat = std::env::var("PJALIGN_ALNSTAT").is_ok();
+            let ts = std::time::Instant::now();
+            if stat {
+                eprintln!("pjalign: before sort {:.2} s", t0.elapsed().as_secs_f64());
+            }
             sam::sort(&mut recs);
+            if stat {
+                eprintln!("pjalign: sorted in {:.2} s", ts.elapsed().as_secs_f64());
+            }
             let pg = ("pjalign", pjalign::VERSION);
             let res = match &a.out {
                 Some(p) if p.ends_with(".bam") => sam::write_bam(p, &panel.contigs, &recs, pg),
@@ -233,6 +241,12 @@ fn main() {
                 }
             };
             res.unwrap_or_else(|e| fail(e));
+            if stat {
+                eprintln!("pjalign: written in {:.2} s", ts.elapsed().as_secs_f64());
+            }
+            // the process ends here: freeing the records and the indexes would only cost time
+            std::mem::forget(recs);
+            std::mem::forget(panel);
         }
         _ => usage(),
     }

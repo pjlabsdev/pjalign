@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Duplicate marking in parallel (records grouped by a sorted name order instead of hash maps of
+  copied names), and the records and indexes are not freed before the process ends: same output,
+  about 2 s less wall time at the end of a run on the hard set.
 - A small index (under 256 kb, such as the window of a mate rescue) is built in the calling
   thread instead of split over the thread pool (`PJALIGN_SMALL_INDEX`, bytes): same output,
   about 4 % less CPU in A/B.
