@@ -74,6 +74,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_G_TIE_K=n` | a pair tied between the targets and outside is left out when n (80) places outside tie (0 = off) |
 | `PJALIGN_G_QUAL=s` | close calls: left out when the quality-aware score outside is more than s/16 points higher (16, -1 = off) |
 | `PJALIGN_G_FAST=0` | always the banded dynamic programming in the whole-genome check (same output, slower) |
+| `PJALIGN_SMALL_INDEX=n` | indexes under n bytes (262144) are built in the calling thread |
 | `PJALIGN_G_DEBUG` | prints the scores of each whole-genome check (`gdb` lines) |
 | `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |

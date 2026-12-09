@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A small index (under 256 kb, such as the window of a mate rescue) is built in the calling
+  thread instead of split over the thread pool (`PJALIGN_SMALL_INDEX`, bytes): same output,
+  about 4 % less CPU in A/B.
 - Faster whole-genome check, same output: where the band lies inside the reference window, a row
   of the banded scoring is computed elementwise and the gaps in the read in one short scan
   (scoring 21.8 -> 13.8 CPU-s, run 211 -> 191 CPU-s in A/B).

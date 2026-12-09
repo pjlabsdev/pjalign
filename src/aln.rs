@@ -309,11 +309,16 @@ pub struct Index {
     group: Vec<u32>,
 }
 
+static SMALL_INDEX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_INDEX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 18));
+
 impl Index {
     pub fn new(names: Vec<String>, seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
         use rayon::prelude::*;
         let tq = std::time::Instant::now();
-        let seqs: Vec<Vec<u8>> = seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect();
+        // a small index (the window of a mate rescue) is built in the calling thread: splitting it
+        // costs more than it saves
+        let small = seqs.iter().map(|s| s.len()).sum::<usize>() < *SMALL_INDEX;
+        let seqs: Vec<Vec<u8>> = if small { seqs.into_iter().map(|s| s.to_ascii_uppercase()).collect() } else { seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect() };
         // all k-mers as (hash, sequence, position), sorted by hash: the hash is a bijection of the
         // k-mer, so equal k-mers stay together with their positions in (sequence, position) order as
         // before, and the runs come in the order of their home slots in the table
@@ -331,30 +336,34 @@ impl Index {
                 a += P;
             }
         }
-        let parts: Vec<Vec<(u64, u32, u32)>> = pieces
-            .par_iter()
-            .map(|&(si, a, b)| {
-                let mut v = Vec::with_capacity(b - a);
-                kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
-                v
-            })
-            .collect();
+        let piece = |&(si, a, b): &(usize, usize, usize)| {
+            let mut v = Vec::with_capacity(b - a);
+            kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
+            v
+        };
+        let parts: Vec<Vec<(u64, u32, u32)>> = if small { pieces.iter().map(piece).collect() } else { pieces.par_iter().map(piece).collect() };
         let mut all: Vec<(u64, u32, u32)> = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
         for p in parts {
             all.extend(p);
         }
         let t1 = tq.elapsed().as_secs_f64();
-        all.par_sort_unstable();
+        if small {
+            all.sort_unstable();
+        } else {
+            all.par_sort_unstable();
+        }
         let t2 = tq.elapsed().as_secs_f64();
-        let pos: Vec<(u32, u32)> = all.par_iter().map(|x| (x.1, x.2)).collect();
-        let starts: Vec<u32> = (0..all.len()).into_par_iter().filter(|&i| i == 0 || all[i].0 != all[i - 1].0).map(|i| i as u32).collect();
+        let pos: Vec<(u32, u32)> = if small { all.iter().map(|x| (x.1, x.2)).collect() } else { all.par_iter().map(|x| (x.1, x.2)).collect() };
+        let is_start = |&i: &usize| i == 0 || all[i].0 != all[i - 1].0;
+        let starts: Vec<u32> = if small { (0..all.len()).filter(is_start).map(|i| i as u32).collect() } else { (0..all.len()).into_par_iter().filter(is_start).map(|i| i as u32).collect() };
         let mut map = KTable::with_capacity(starts.len());
         // inserted in home-slot order, linear probing puts run r at max(home, slot of run r-1 + 1):
         // slot r = r + max over j <= r of (home j - j), a prefix maximum computed in parallel
         let nr = starts.len();
         let home = |r: usize| (all[starts[r] as usize].0 >> map.shift) as i64;
         const CH: usize = 1 << 16;
-        let cmax: Vec<i64> = (0..nr.div_ceil(CH)).into_par_iter().map(|c| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN)).collect();
+        let cm = |c: usize| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN);
+        let cmax: Vec<i64> = if small { (0..nr.div_ceil(CH)).map(cm).collect() } else { (0..nr.div_ceil(CH)).into_par_iter().map(cm).collect() };
         let mut carry = Vec::with_capacity(cmax.len());
         let mut m = i64::MIN;
         for &x in &cmax {
@@ -362,9 +371,7 @@ impl Index {
             m = m.max(x);
         }
         let size = map.slots.len();
-        let placed: Vec<Vec<(usize, u64, u32, u32)>> = (0..cmax.len())
-            .into_par_iter()
-            .map(|c| {
+        let place = |c: usize| {
                 let mut m = carry[c];
                 let mut wrap = vec![];
                 let mut out = Vec::with_capacity(CH);
@@ -382,8 +389,8 @@ impl Index {
                 }
                 out.extend(wrap);
                 out
-            })
-            .collect();
+            };
+        let placed: Vec<Vec<(usize, u64, u32, u32)>> = if small { (0..cmax.len()).map(place).collect() } else { (0..cmax.len()).into_par_iter().map(place).collect() };
         let t3 = tq.elapsed().as_secs_f64();
         {
             // distinct slots per run: written in parallel through slices split at chunk borders
@@ -398,11 +405,16 @@ impl Index {
                 base = last.0 + 1;
                 rest = b;
             }
-            jobs.into_par_iter().for_each(|(sl, b0, items)| {
+            let fill = |(sl, b0, items): (&mut [(u64, u32, u32)], usize, &[(usize, u64, u32, u32)])| {
                 for &(at, k, st, n) in items {
                     sl[at - b0] = (k, st, n);
                 }
-            });
+            };
+            if small {
+                jobs.into_iter().for_each(fill);
+            } else {
+                jobs.into_par_iter().for_each(fill);
+            }
         }
         // runs past the end of the table wrap around to its start, as the probing does
         for p in &placed {
