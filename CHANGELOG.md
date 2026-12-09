@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: the output could differ from run to run with more than one thread (2-4 records of reads
+  from elsewhere with MAPQ 0 in 6 million pairs; one thread was always the same). The mate rescue
+  builds a small index with rayon, and while that waits its thread can take up another read pair,
+  which then saw the cheap-pass switches of the first one (and gave them back reset). Each pair now
+  starts from the defaults and gives the switches back as it found them (`aln::PairState`). 6
+  million pairs at 4 threads: 5 of 5 runs the same, and the same as at 1 thread.
 - Whole-genome check (`src/genome.rs`): pairs with a mate below MAPQ 20 are aligned against an
   index of the whole reference (canonical 19-mer minimizers, window 15, minimizers with more than
   20,000 copies left out, 2-bit genome; built once, ~1.5 min and ~7 GB, cached as

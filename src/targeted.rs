@@ -1438,7 +1438,9 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
         let got: Vec<Option<Vec<Rec>>> = b1
             .par_iter()
             .zip(b2.par_iter())
-            .map(|(x, y)| match self_screen(panel, x, y) {
+            .map(|(x, y)| {
+                let st = aln::PairState::enter();
+                let r = match self_screen(panel, x, y) {
                 0 => None,
                 1 => Some(panel.align_pair(x, y)),
                 v => {
@@ -1454,6 +1456,9 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                     }
                     Some(r)
                 }
+                };
+                st.leave();
+                r
             })
             .collect();
         for g in got.into_iter().flatten() {

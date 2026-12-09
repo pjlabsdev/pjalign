@@ -1289,6 +1289,33 @@ thread_local! {
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+/// the per-thread switches of one read pair (OCC_OVERRIDE, OCC_CAP, ALIGN_CAP, CAP_TARGETS,
+/// OCC_DROPPED). Building a small index (mate rescue) runs rayon jobs, and while it waits the thread
+/// can take up another read pair: that pair starts from the defaults and gives the switches back as
+/// it found them, so neither pair sees the other's (else the output depended on the threads)
+#[derive(Clone, Copy)]
+pub struct PairState(usize, usize, usize, usize, bool);
+
+impl PairState {
+    /// the current switches, then the defaults for a new pair
+    pub fn enter() -> PairState {
+        let s = PairState(OCC_OVERRIDE.get(), OCC_CAP.get(), ALIGN_CAP.get(), CAP_TARGETS.get(), OCC_DROPPED.get());
+        OCC_OVERRIDE.set(0);
+        OCC_CAP.set(0);
+        ALIGN_CAP.set(0);
+        CAP_TARGETS.set(usize::MAX);
+        OCC_DROPPED.set(false);
+        s
+    }
+    pub fn leave(self) {
+        OCC_OVERRIDE.set(self.0);
+        OCC_CAP.set(self.1);
+        ALIGN_CAP.set(self.2);
+        CAP_TARGETS.set(self.3);
+        OCC_DROPPED.set(self.4);
+    }
+}
+
 /// 0.5 * log2(d) for the gap cost of chaining (the same values, without the log in the inner loop)
 static HALF_LOG2: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=5000).map(|d| 0.5 * (d as f32).log2()).collect());
 static NO_MEMO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_NOMEMO", "").is_ok_and(|v| v == "1"));
