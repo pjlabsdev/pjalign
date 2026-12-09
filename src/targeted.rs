@@ -664,10 +664,10 @@ static OCC_RETRY_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crat
 /// pairs aligned again without the anchor limit (statistics)
 static GENOME_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_GENOME", "").map_or(true, |v| v != "0"));
 static G_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(200));
-static G_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static G_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
 static G_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static G_PLACES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_PLACES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX));
-static G_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
+static G_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
 static G_IN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_IN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
 static G_OCC_HI: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_OCC_HI", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5000));
 static G_DIR: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_DIR", "").map_or(true, |v| v != "0"));

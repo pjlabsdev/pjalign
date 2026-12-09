@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Whole-genome check: 128 places scored per side instead of 8 (`PJALIGN_G_CANDS`), and a pair is
+  left out only when a place outside beats its place in the targets by more than 8 points
+  (`PJALIGN_G_MARGIN`, under one mismatch): reads from elsewhere with MAPQ < 20 381 -> 318, every
+  other number unchanged. 128 without the margin: 264, but a read of the MHC with two sequencing
+  errors fits an Alu pair elsewhere 8 points better (not aligned 74 -> 75). Leaving out ties
+  as well (pairs that fit inside and outside equally, 113 of the remaining 208 pairs): 181, but
+  not aligned 74 -> 159 (minimap2 110), rejected.
 - Fixed: the output could differ from run to run with more than one thread (2-4 records of reads
   from elsewhere with MAPQ 0 in 6 million pairs; one thread was always the same). The mate rescue
   builds a small index with rayon, and while that waits its thread can take up another read pair,
