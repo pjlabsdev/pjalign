@@ -568,7 +568,8 @@ impl Index {
                         b += 1;
                     }
                     let s = ps[a].0;
-                    if b - a <= self.opts.max_occ_seq && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
+                    let only = ONLY_SEQS.get();
+                    if b - a <= self.opts.max_occ_seq && (only == 0 || (s as usize) < only) && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
                         let mut x = bid[s as usize];
                         if x == u32::MAX {
                             x = bl.len() as u32;
@@ -1302,16 +1303,17 @@ thread_local! {
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// the per-thread switches of one read pair (OCC_OVERRIDE, OCC_CAP, ALIGN_CAP, CAP_TARGETS,
-/// OCC_DROPPED). Building a small index (mate rescue) runs rayon jobs, and while it waits the thread
+/// OCC_DROPPED, ONLY_SEQS). Building a small index (mate rescue) runs rayon jobs, and while it waits the thread
 /// can take up another read pair: that pair starts from the defaults and gives the switches back as
 /// it found them, so neither pair sees the other's (else the output depended on the threads)
 #[derive(Clone, Copy)]
-pub struct PairState(usize, usize, usize, usize, bool);
+pub struct PairState(usize, usize, usize, usize, bool, usize);
 
 impl PairState {
     /// the current switches, then the defaults for a new pair
     pub fn enter() -> PairState {
-        let s = PairState(OCC_OVERRIDE.get(), OCC_CAP.get(), ALIGN_CAP.get(), CAP_TARGETS.get(), OCC_DROPPED.get());
+        let s = PairState(OCC_OVERRIDE.get(), OCC_CAP.get(), ALIGN_CAP.get(), CAP_TARGETS.get(), OCC_DROPPED.get(), ONLY_SEQS.get());
+        ONLY_SEQS.set(0);
         OCC_OVERRIDE.set(0);
         OCC_CAP.set(0);
         ALIGN_CAP.set(0);
@@ -1325,6 +1327,7 @@ impl PairState {
         ALIGN_CAP.set(self.2);
         CAP_TARGETS.set(self.3);
         OCC_DROPPED.set(self.4);
+        ONLY_SEQS.set(self.5);
     }
 }
 
@@ -1681,6 +1684,11 @@ struct Scratch {
 
 thread_local! {
     static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch { hp: vec![], hc: vec![], f1: vec![], f2: vec![], tb: vec![], lo_v: vec![], off: vec![] });
+}
+
+thread_local! {
+    /// when > 0: only sequences below this index are chained (the targets of a panel)
+    pub static ONLY_SEQS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 thread_local! {

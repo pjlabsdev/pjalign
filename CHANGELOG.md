@@ -12,7 +12,9 @@
   (`PJALIGN_EMPTY_GOCC`), finds places outside and its place in the targets beats them by
   `PJALIGN_EMPTY_MARGIN` (10) points. Not aligned 103 -> 101, reads from elsewhere unchanged,
   0.5-3 % more CPU. 80 target 31-mers: 96 but 13 % more CPU; without the extra tier and margin
-  reads from elsewhere rose to 67.
+  reads from elsewhere rose to 67. The second try chains only the targets (`PJALIGN_EMPTY_ONLY`)
+  and its check scores 16 places per side (`PJALIGN_EMPTY_CANDS`; 4 lets reads from elsewhere
+  in): with 80 target 31-mers then 94 not aligned, 60: 86, but still 14-25 % more CPU.
 - Whole-genome check: a pair tied between its place in the targets and places outside (also by
   base quality) is left out from 6 equal places outside on (`PJALIGN_G_TIE_K`, was 80): reads from
   elsewhere with MAPQ < 20 62 -> 7, wrong with MAPQ < 20 40 -> 38, not aligned 74 -> 103 (minimap2:

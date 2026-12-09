@@ -1436,7 +1436,7 @@ impl Panel {
         for &(_, a, b) in cands.iter() {
             let ins = ins_of(a, b);
             let n = if ins { &mut n_in } else { &mut n_out };
-            if *n >= *G_CANDS {
+            if *n >= if strict > 0 { *EMPTY_CANDS } else { *G_CANDS } {
                 continue;
             }
             *n += 1;
@@ -1463,6 +1463,11 @@ impl Panel {
         }
         // a lower tier decides only when it also saw a place in the targets: else the pair's own
         // copy may be one of the high-copy minimizers that the next tier looks at
+        // a second-try pair needs its place in the targets ahead of every place outside: once one
+        // outside comes close, more tiers cannot save it
+        if strict > 0 && best_out > 0 && best_out + strict > best_in {
+            break;
+        }
         if ti + 1 == tiers.len() {
             // no place at all, outside or inside: every minimizer of both mates is over the copy
             // limit (a young L1); one more tier with all minimizers of the index
@@ -1536,6 +1541,7 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
             .zip(b2.par_iter())
             .map(|(x, y)| {
                 let st = aln::PairState::enter();
+                let strict = G_STRICT.replace(0);
                 let r = match self_screen(panel, x, y) {
                 0 => None,
                 1 => Some(panel.align_pair(x, y)),
@@ -1558,7 +1564,11 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                             aln::ALIGN_CAP.set(*EMPTY_CHAINS);
                         }
                         G_STRICT.set(*EMPTY_MARGIN);
+                        if *EMPTY_ONLY {
+                            aln::ONLY_SEQS.set(panel.n_targets);
+                        }
                         r = panel.align_pair(x, y);
+                        aln::ONLY_SEQS.set(0);
                         G_STRICT.set(0);
                         aln::OCC_OVERRIDE.set(0);
                     }
@@ -1571,6 +1581,7 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                 }
                 };
                 st.leave();
+                G_STRICT.set(strict);
                 r
             })
             .collect();
@@ -1640,6 +1651,8 @@ thread_local! {
     static G_STRICT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
 static EMPTY_U61: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_U61", "").is_ok_and(|v| v != "0"));
+static EMPTY_ONLY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_ONLY", "").map_or(true, |v| v != "0"));
+static EMPTY_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(16));
 static EMPTY_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
 static EMPTY_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100000));
 static EMPTY_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(300));
