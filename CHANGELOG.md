@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Filter of the genome's 61-mers outside the panel in blocks of one cache line (all three bits of
+  a 61-mer in one 512-bit block, `PJALIGN_BLOOM_BLOCK`, 0 = the old filter): one memory access per
+  lookup instead of three. New cache file REF.<suffix>.bloom61b (2 GB, built once in about 7 min
+  on 4 threads). About 7 % less CPU; correct with MAPQ >= 20 1,247,788 -> 1,247,786, all other
+  counts unchanged.
+
 - Second try of empty cheap-pass pairs: a pair whose records fall short of a perfect fit by more
   than `PJALIGN_EMPTY_SMIN` (40) points (a mismatch costs 10, a clipped base 2) is left out without
   the whole-genome check, and so is one whose place in the targets scores that far below a perfect

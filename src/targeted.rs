@@ -379,9 +379,19 @@ const BLOOM_BITS: u32 = 34;
 static ELSEWHERE_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE", "").map_or(true, |v| v != "0"));
 
 fn bloom_hashes(k: u64) -> [usize; 3] {
+    if *BLOOM_BLOCK {
+        // all three bits in one block of 512 bits (one cache line): one memory access per lookup
+        let a = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let b = k.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        let base = ((a >> (64 - (BLOOM_BITS - 9))) as usize) << 9;
+        return [base | (b >> 55) as usize, base | ((b >> 46) & 511) as usize, base | ((b >> 37) & 511) as usize];
+    }
     let h = |c: u64| (k.wrapping_mul(c) >> (64 - BLOOM_BITS)) as usize;
     [h(0x9E37_79B9_7F4A_7C15), h(0xC2B2_AE3D_27D4_EB4F), h(0x1656_67B1_9E37_79F9)]
 }
+/// the filter of the genome outside the panel in blocks of one cache line (PJALIGN_BLOOM_BLOCK=0:
+/// three lines per lookup as before, cache REF.<suffix>.bloom61)
+static BLOOM_BLOCK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_BLOOM_BLOCK", "").map_or(true, |v| v != "0"));
 
 fn pbit_hashes(k: u64) -> [usize; 2] {
     let h = |c: u64| (k.wrapping_mul(c) >> 34) as usize;
@@ -429,24 +439,30 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
         let x = c.bytes().fold(*s ^ (*e << 20), |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
         a.wrapping_add(x.wrapping_mul(0x9E37_79B9_7F4A_7C15))
     });
-    let path = format!("{reference}.{suffix}.bloom{}", *EK);
+    let path = format!("{reference}.{suffix}.bloom{}{}", *EK, if *BLOOM_BLOCK { "b" } else { "" });
     let words = 1usize << (BLOOM_BITS - 6);
+    // blocks of one cache line stay aligned in the mapping behind a header of 64 bytes
+    let hdr = if *BLOOM_BLOCK { 64 } else { 8 };
     if let Ok(mut f) = std::fs::File::open(&path) {
         use std::io::Read;
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_ok() && u64::from_le_bytes(head) == sig {
             // mapped instead of read (2 GB, 4 s at start): pages come in as lookups touch them
             #[cfg(unix)]
-            if *BLOOM_MAP && f.metadata().map(|m| m.len()).unwrap_or(0) == 8 + words as u64 * 8 {
+            if *BLOOM_MAP && f.metadata().map(|m| m.len()).unwrap_or(0) == hdr as u64 + words as u64 * 8 {
                 use std::os::fd::AsRawFd;
-                let len = 8 + words * 8;
+                let len = hdr + words * 8;
                 let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, f.as_raw_fd(), 0) };
                 if p != libc::MAP_FAILED {
                     unsafe { libc::madvise(p, len, libc::MADV_WILLNEED) };
                     // the mapping lives as long as the process; the file header is 8 bytes, so the words stay aligned
-                    let sl = unsafe { std::slice::from_raw_parts((p as *const u8).add(8) as *const u64, words) };
+                    let sl = unsafe { std::slice::from_raw_parts((p as *const u8).add(hdr) as *const u64, words) };
                     return Ok(Words::Mapped(sl));
                 }
+            }
+            let mut pad = vec![0u8; hdr - 8];
+            if f.read_exact(&mut pad).is_err() {
+                return Err(io::Error::other("short filter file"));
             }
             let mut v = zeroed_huge(words);
             let buf = unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, words * 8) };
@@ -489,8 +505,9 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
     }
     flush(&name, &mut contig);
     let v: Vec<u64> = bits.into_iter().map(|a| a.into_inner()).collect();
-    let mut out = Vec::with_capacity(8 + words * 8);
+    let mut out = Vec::with_capacity(hdr + words * 8);
     out.extend(sig.to_le_bytes());
+    out.resize(hdr, 0);
     out.extend(unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, words * 8) });
     if std::fs::write(&path, out).is_err() {
         eprintln!("pjalign: could not write {path} (continuing)");
