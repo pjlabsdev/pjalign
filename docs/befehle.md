@@ -60,6 +60,28 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_ALIGN_T=n` | targeted mode: a pair without unique k-mers is still aligned (MAPQ 0) when one mate has at least n distinct 31-mers of the targets and the other `PJALIGN_ALIGN_T2` (default 60 and 60; 0 = off) |
 | `PJALIGN_ALIGN_STRONG=n`, `PJALIGN_ALIGN_WEAK=n` | for those pairs also: a mate with n (115) target 31-mers carries a mate with WEAK (40) (0 = off) |
 | `PJALIGN_ALIGN_SUM=n`, `PJALIGN_ALIGN_SUM_MIN=n` | for those pairs also: both mates together n (130) target 31-mers, each at least MIN (25) (0 = off) |
+| `PJALIGN_FB_NM=n` | the cheap pass leaves out a pair whose aligned mates all have n (5) or more differences (0 = off) |
+| `PJALIGN_FB_GONE=0`, `PJALIGN_FB_GONE_NM=n` | the cheap pass leaves out a pair that the genome test places outside the panel when its mates all have n (4) or more differences (0: keep it with MAPQ 0) |
+| `PJALIGN_PAIR_MQ=m` | a proper pair that beats the next pair by more than m (20) score points gets the MAPQ of that margin, even when each mate alone fits two copies (0 = off, as minimap2) |
+| `PJALIGN_GENOME=0` | no whole-genome check of unsure pairs (default on; the index `REF.pjalign-genome.w15c20000` is built once) |
+| `PJALIGN_GENOME_W=w` / `PJALIGN_GENOME_COPIES=n` | minimizer window (15) and copy limit (20,000) of the whole-genome index (own cache file each) |
+| `PJALIGN_G_MQ=q` | the whole-genome check looks at pairs with a mate below MAPQ q (20) |
+| `PJALIGN_G_OCC=n` / `PJALIGN_G_OCC_HI=m` | copy limits of the two tiers of the whole-genome check (200, 5,000) |
+| `PJALIGN_G_EARLY=s` | the first tier leaves a pair out without a place in the targets only by more than s (40) points |
+| `PJALIGN_G_MARGIN=s` | a pair is left out when a place outside the targets scores more than s (8) above its place in them |
+| `PJALIGN_G_CANDS=n` / `PJALIGN_G_IN=n` / `PJALIGN_G_BAND=w` | places scored per side (128), single-mate places in the targets (8), band of the scoring (12) |
+| `PJALIGN_G_WIN=n` | places outside the targets per repeat mate whose partner is looked up in the insert window (500, 0 = off) |
+| `PJALIGN_G_TIE_K=n` | a pair tied between the targets and outside is left out when n (6) places outside tie (0 = off) |
+| `PJALIGN_G_QUAL=s` | close calls: left out when the quality-aware score outside is more than s/16 points higher (16, -1 = off) |
+| `PJALIGN_G_FAST=0` | always the banded dynamic programming in the whole-genome check (same output, slower) |
+| `PJALIGN_SMALL_INDEX=n` | indexes under n bytes (262144) are built in the calling thread |
+| `PJALIGN_EXT16=0` | extension always in 32-bit lanes (same output, slower) |
+| `PJALIGN_G_BLIND=n` | a whole-genome check that found no place at all looks again with minimizers up to n (20000) copies (0 = off) |
+| `PJALIGN_EMPTY_OCC=n` / `PJALIGN_EMPTY_T=t` / `PJALIGN_EMPTY_CHAINS=c` | second try of an empty cheap-pass pair with at least t (100) target 31-mers per mate: anchor limit n (300, 0 = off), c (5) chains |
+| `PJALIGN_EMPTY_MARGIN=s` / `PJALIGN_EMPTY_GOCC=n` | such a pair stays when its target place beats every place outside by s (10) points, looked up with minimizers up to n copies |
+| `PJALIGN_EMPTY_ONLY=0` / `PJALIGN_EMPTY_CANDS=n` | second try: chain decoys as well; places per side in its whole-genome check (16) |
+| `PJALIGN_G_DEBUG` | prints the scores of each whole-genome check (`gdb` lines) |
+| `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |
 | `PJALIGN_ALIGN_DM2=n`, `PJALIGN_ALIGN_OCC2=n` | pairs up to n (60) more decoy than target 31-mers are still placed, with one target chain and OCC2 (20) hits per k-mer (0 = off) |
 | `PJALIGN_ALIGN_OCC=n`, `PJALIGN_ALIGN_CHAINS=n` | anchor hit limit (default 50) and most chains aligned (default 3) for those pairs; 0 = as for all pairs |

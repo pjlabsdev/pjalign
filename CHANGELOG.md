@@ -2,6 +2,96 @@
 
 ## Unreleased
 
+- Whole-genome check: when no place at all was found (every minimizer of both mates over the copy
+  limit, a young L1), one more tier with all minimizers of the index (`PJALIGN_G_BLIND`, 20000,
+  0 = off). Reads from elsewhere with MAPQ < 20 7 -> 5.
+- A pair of the cheap pass without any record whose mates are both (nearly) wholly target 31-mers
+  (`PJALIGN_EMPTY_T`, 100) is aligned once more with an anchor limit of `PJALIGN_EMPTY_OCC` (300,
+  0 = off) and `PJALIGN_EMPTY_CHAINS` (5) chains: the limit hid the target copy of repeats with many
+  decoy copies. Such a pair stays only when the whole-genome check, with all minimizers
+  (`PJALIGN_EMPTY_GOCC`), finds places outside and its place in the targets beats them by
+  `PJALIGN_EMPTY_MARGIN` (10) points. Not aligned 103 -> 101, reads from elsewhere unchanged,
+  0.5-3 % more CPU. 80 target 31-mers: 96 but 13 % more CPU; without the extra tier and margin
+  reads from elsewhere rose to 67. The second try chains only the targets (`PJALIGN_EMPTY_ONLY`)
+  and its check scores 16 places per side (`PJALIGN_EMPTY_CANDS`; 4 lets reads from elsewhere
+  in): with 80 target 31-mers then 94 not aligned, 60: 86, but still 14-25 % more CPU.
+- Whole-genome check: a pair tied between its place in the targets and places outside (also by
+  base quality) is left out from 6 equal places outside on (`PJALIGN_G_TIE_K`, was 80): reads from
+  elsewhere with MAPQ < 20 62 -> 7, wrong with MAPQ < 20 40 -> 38, not aligned 74 -> 103 (minimap2:
+  8, 216, 110), so every number of the hard set is now better than minimap2's. 80 keeps the
+  previous output; 8: 14 / 87; 3: 5 / 118; 1: 2 / 170.
+- Extension in 16-bit lanes where that is exact (lengths and costs keep every value far from the
+  16-bit limits, see `fits16`; `PJALIGN_EXT16=0` off): twice the cells per instruction, same output
+  (self-checks against the row-wise version pass). Extension 38 -> 25 CPU-s on the hard set, run
+  about 8-12 % less CPU in A/B.
+- Duplicate marking in parallel (records grouped by a sorted name order instead of hash maps of
+  copied names), and the records and indexes are not freed before the process ends: same output,
+  about 2 s less wall time at the end of a run on the hard set.
+- A small index (under 256 kb, such as the window of a mate rescue) is built in the calling
+  thread instead of split over the thread pool (`PJALIGN_SMALL_INDEX`, bytes): same output,
+  about 4 % less CPU in A/B.
+- Faster whole-genome check, same output: where the band lies inside the reference window, a row
+  of the banded scoring is computed elementwise and the gaps in the read in one short scan
+  (scoring 21.8 -> 13.8 CPU-s, run 211 -> 191 CPU-s in A/B).
+- Faster whole-genome check, same output: the banded score is the ungapped one on the diagonal
+  where no gap and no other diagonal can reach it (`PJALIGN_G_FAST=0` off), and each place is
+  scored once per pair. Scoring 39.9 -> 21.8 CPU-s on the hard set, run 224 -> 210 CPU-s.
+- Whole-genome check: a close call (a place outside ties with the place in the targets or beats
+  it by at most the margin) is decided by a quality-aware score of both places, where a mismatch
+  on a low base quality costs less (`PJALIGN_G_QUAL`, the pair is left out when outside scores
+  more than 16 sixteenths of a point higher, -1 = off). Reads from elsewhere with MAPQ < 20
+  94 -> 62, every other number unchanged; 8: also 62 but not aligned 74 -> 75.
+- Whole-genome check: a pair that fits a place outside the targets exactly as well as its place in
+  them is left out when at least 80 distinct places outside fit equally well (`PJALIGN_G_TIE_K`,
+  0 = off): such a pair comes from the targets with a chance of about 1 in 80. Reads from
+  elsewhere with MAPQ < 20 120 -> 94, every other number unchanged. 50: 70 but not aligned
+  74 -> 75; 15: 46 but 76.
+- Whole-genome check: for a mate in a repeat, its 500 best places outside the targets are paired
+  with places of the other mate in the insert window found through the minimizer index
+  (`PJALIGN_G_WIN`, 0 = off): reads from elsewhere with MAPQ < 20 318 -> 120, every other number
+  unchanged, CPU unchanged within noise. 200: 148, 1000 and 2000: 116 at 6-9 % more CPU.
+- Whole-genome check: 128 places scored per side instead of 8 (`PJALIGN_G_CANDS`), and a pair is
+  left out only when a place outside beats its place in the targets by more than 8 points
+  (`PJALIGN_G_MARGIN`, under one mismatch): reads from elsewhere with MAPQ < 20 381 -> 318, every
+  other number unchanged. 128 without the margin: 264, but a read of the MHC with two sequencing
+  errors fits an Alu pair elsewhere 8 points better (not aligned 74 -> 75). Leaving out ties
+  as well (pairs that fit inside and outside equally, 113 of the remaining 208 pairs): 181, but
+  not aligned 74 -> 159 (minimap2 110), rejected.
+- Fixed: the output could differ from run to run with more than one thread (2-4 records of reads
+  from elsewhere with MAPQ 0 in 6 million pairs; one thread was always the same). The mate rescue
+  builds a small index with rayon, and while that waits its thread can take up another read pair,
+  which then saw the cheap-pass switches of the first one (and gave them back reset). Each pair now
+  starts from the defaults and gives the switches back as it found them (`aln::PairState`). 6
+  million pairs at 4 threads: 5 of 5 runs the same, and the same as at 1 thread.
+- Whole-genome check (`src/genome.rs`): pairs with a mate below MAPQ 20 are aligned against an
+  index of the whole reference (canonical 19-mer minimizers, window 15, minimizers with more than
+  20,000 copies left out, 2-bit genome; built once, ~1.5 min and ~7 GB, cached as
+  `REF.pjalign-genome.w15c20000`, 3.5 GB, mapped from disk). A pair that fits a place outside the
+  targets better than its place in them is left out. Places come from both mates (all pairs of
+  places within 1,500 bases, a mate without a place of its own found through its minimizers inside
+  the insert window), first with minimizers up to 200 copies, then up to 5,000 (`PJALIGN_G_OCC`,
+  `PJALIGN_G_OCC_HI`); the first tier decides only when it also saw a place in the targets or the
+  margin is over 40 points (`PJALIGN_G_EARLY`). Each mate is scored by a banded local alignment
+  (band 12, `PJALIGN_G_BAND`). Hard set: reads from elsewhere placed into the regions with MAPQ < 20
+  28,205 -> 381 (minimap2 8), every other number unchanged (correct with MAPQ >= 20 1,247,788,
+  confidently wrong 1, not aligned 74, wrong with MAPQ < 20 40, from elsewhere with MAPQ >= 20 0);
+  BRCA1/2 set 244 -> 4, else unchanged. Cost on the same machine: 194 -> 224 CPU-s, 6.1 -> 9.0 GB.
+  `PJALIGN_GENOME=0`: as before, byte for byte. Rejected: up to 20,000 copies in the second tier
+  (115 from elsewhere, but 1 more read not aligned, 277 CPU-s); a single tier (316 CPU-s);
+  Smith-Waterman in the whole insert window for the mate (956 CPU-s).
+- The cheap pass for pairs without unique 31-mers leaves out pairs from copies the panel does not
+  hold: all aligned mates with 5 or more differences (`PJALIGN_FB_NM`), or 4 or more and placed
+  outside by the genome test (`PJALIGN_FB_GONE`, `PJALIGN_FB_GONE_NM`). Hard set: reads from
+  elsewhere placed into the regions with MAPQ < 20 51,047 -> 28,204 (minimap2 8), every other
+  number unchanged; BRCA1/2 set unchanged. Rejected because they cost reads of the regions: 4
+  differences (not aligned 74 -> 76), 3 (93), the genome test from 3 (79), 2 (95), 1 (134), alone (179).
+- Pair MAPQ: a proper pair that beats the next pair by more than 20 score points (about four
+  differences) takes the MAPQ of that margin, even when each mate alone fits two copies equally
+  (`PJALIGN_PAIR_MQ`, 0 = as minimap2). Hard set: correct with MAPQ >= 20 1,247,599 -> 1,247,788,
+  confidently wrong 1 -> 1, from elsewhere with MAPQ >= 20 0 -> 0; BRCA1/2 set unchanged. Without
+  the minimum margin +1,010 correct but 3 more confidently wrong (LPA KIV-2 pairs whose true copy
+  scores 10-20 points lower through sequencing errors) and 1 more from elsewhere. 30: +101.
+  `PJALIGN_MQ_DEBUG` prints the scores behind each MAPQ.
 - MAPQ through the pair: a read without genome-unique 31-mers of its own (inside a repeat of the
   gene) keeps its pair MAPQ when it forms a proper pair with a fully aligned mate that has them, as
   minimap2 decides through the pair. Simulated chr13 + chr17, BRCA1/2 (45,326 reads): correct with

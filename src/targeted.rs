@@ -635,6 +635,11 @@ pub fn mapq_of(s1: i32, s2: i32, h: &aln::Hit) -> u8 {
     if q == 0 && s1 > s2 { 1 } else { q }
 }
 
+static FB_GONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_GONE", "").map_or(true, |v| v != "0"));
+static FB_GONE_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_GONE_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
+static FB_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
+static PAIR_MQ: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIR_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+static MQ_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_MQ_DEBUG").is_ok());
 static OLD_MAPQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ", "BRCA12_MAPQ").is_ok_and(|v| v == "old"));
 static OLD_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "old"));
 static NO_SUBC: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SUBC", "BRCA12_SUBC").is_ok_and(|v| v == "0"));
@@ -657,6 +662,27 @@ static COMPLETE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::
 static CHAIN_RATIO: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_CHAIN_RATIO", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 static OCC_RETRY_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
 /// pairs aligned again without the anchor limit (statistics)
+static GENOME_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_GENOME", "").map_or(true, |v| v != "0"));
+static G_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(200));
+static G_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
+static G_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+static G_PLACES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_PLACES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX));
+static G_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
+static G_IN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_IN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
+static G_OCC_HI: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_OCC_HI", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5000));
+static G_DIR: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_DIR", "").map_or(true, |v| v != "0"));
+static G_RESCUE_ANCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_RESCUE_ANCH", "").map_or(true, |v| v != "0"));
+static G_RESCUE_SW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_RESCUE_SW", "").map_or(true, |v| v != "0"));
+static G_SEEN_IN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_SEEN_IN", "").map_or(true, |v| v != "0"));
+static G_EARLY: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_EARLY", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+static G_QUAL: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_QUAL", "").ok().and_then(|v| v.parse().ok()).unwrap_or(16));
+static G_BLIND: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_BLIND", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20000));
+pub static G_BLIND_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static G_TIE_K: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_TIE_K", "").ok().and_then(|v| v.parse().ok()).unwrap_or(6));
+static G_WIN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_WIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(500));
+static G_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_G_DEBUG").is_ok());
+pub static G_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static G_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static OCC_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static OCC_RETRY_ALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY_ALL", "").is_ok_and(|v| v == "1"));
 static OCC_RETRY_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_OCC_RETRY_MAX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(150));
@@ -748,7 +774,10 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             if pairs.len() > 1 {
                 let n_sub = pairs.iter().filter(|x| x.0 + 2 * 2 >= ps).count().max(1) as f64;
                 let alt = 6.02 * (ps - pairs[1].0) as f64 / 2.0 - 4.343 * n_sub.ln();
-                pe = pe.min(alt);
+                // PJALIGN_PAIR_MQ=m: a pair that beats the next pair by more than m decides by that margin,
+                // also when each mate alone fits two copies equally (the mates together span the sites
+                // that differ)
+                pe = if *PAIR_MQ > 0 && ps - pairs[1].0 > *PAIR_MQ { alt.min(60.0) } else { pe.min(alt) };
             }
             let lift = |q: u8| {
                 let q = if (q as f64) < pe { (0.2 * q as f64 + 0.8 * pe + 0.499) as u8 } else { q };
@@ -776,6 +805,10 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         if q >= 20 && from_elsewhere(idx, p, qs[k]) {
             gone = true;
         }
+        if *MQ_DEBUG {
+            let (ps, p2) = (pairs.first().map_or(0, |x| x.0), pairs.get(1).map_or(0, |x| x.0));
+            eprintln!("mqd\t{}\t{k}\t{}\t{s2}\t{:.0}\t{:.0}\t{}\t{}\t{}\t{ps}\t{p2}\t{}\t{q}\t{gone}\t{}", x.name, p.score, p.chain, p.sub, p.nm, paired.is_some(), pairs.len(), m[k].len(), aln::ALIGN_CAP.get());
+        }
         out[k].push(to_hit(p, qlen, targets, tids, q, false));
         // supplementary: hits on a part of the read the primary does not cover (split reads)
         let mut covered = vec![(p.q_st, p.q_en)];
@@ -796,6 +829,16 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             }
             covered.push((h.q_st, h.q_en));
             out[k].push(to_hit(h, qlen, targets, tids, q.min(sq), true));
+        }
+    }
+    // a pair of the cheap pass (no unique 31-mers) that the genome test places outside the panel
+    // (PJALIGN_FB_GONE), or whose aligned mates all have FB_NM or more differences, is left out: it
+    // comes from a copy the panel does not hold, which minimap2 places there
+    if aln::ALIGN_CAP.get() > 0 {
+        let prim: Vec<&Hit> = out.iter().flatten().filter(|h| !h.supp).collect();
+        let all_nm = |n: i32| !prim.is_empty() && prim.iter().all(|h| h.nm >= n);
+        if (gone && *FB_GONE && all_nm(*FB_GONE_NM)) || (*FB_NM > 0 && all_nm(*FB_NM)) {
+            return (vec![], vec![]);
         }
     }
     if gone {
@@ -948,6 +991,10 @@ impl Panel {
             let panel: Vec<(String, u64, u64)> = tg.iter().map(|t| (t.chrom.clone(), t.start, t.start + t.seq.len() as u64)).chain(scan.decoys.iter().cloned()).collect();
             let b = elsewhere_bloom(reference, cache_suffix, &panel)?;
             let _ = ELSEWHERE.set(b);
+        }
+        if *GENOME_ON && crate::genome::G.get().is_none() {
+            let g = crate::genome::Genome::load(reference)?;
+            let _ = crate::genome::G.set(g);
         }
         let decoy_bp: usize = decoy_seqs.iter().map(|d| d.1.len()).sum();
         eprintln!("pjalign: {} targets, {} unique 31-mers, {} decoy loci ({} kb) ({:.0} s)", tg.len(), scan.unique.len(), decoy_seqs.len(), decoy_bp / 1000, t0.elapsed().as_secs_f64());
@@ -1213,7 +1260,247 @@ impl Panel {
                         h.iter_mut().for_each(|z| z.mapq = 0);
                     }
                 }
+        if let Some(g) = crate::genome::G.get() {
+            let (p1, p2) = (h1.iter().find(|z| !z.supp), h2.iter().find(|z| !z.supp));
+            if (p1.is_some() || p2.is_some()) && (G_STRICT.get() > 0 || [p1, p2].iter().any(|p| p.map_or(true, |z| z.mapq < *G_MQ))) {
+                G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if self.better_elsewhere(g, x, y, p1, p2) {
+                    G_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return vec![];
+                }
+            }
+        }
         pair_records(x.name.as_bytes(), x, y, &h1, &h2, &self.names)
+    }
+
+    /// does the pair fit a place of the whole genome outside the targets better than its place in
+    /// the targets? Both scored the same way (banded local alignment of each mate at its place; a
+    /// mate without a place of its own is looked for next to its partner)
+    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> bool {
+        use crate::genome::{places, Place};
+        let sc = &self.idx.opts.sc;
+        let (r1, r2) = (aln::revcomp(&x.seq), aln::revcomp(&y.seq));
+        let q = [(&x.seq[..], &r1[..]), (&y.seq[..], &r2[..])];
+        const INS: i64 = 1500;
+        // global diagonal of a panel record: position minus the leading soft clip
+        let diag = |z: &Hit| -> Option<(bool, i64)> {
+            let c = g.contig(&self.names[z.tid])?;
+            let lead = z.cigar.first().filter(|c| c.1 == 'S').map_or(0, |c| c.0 as i64);
+            Some((z.rev, g.starts[c] as i64 + z.pos as i64 - lead))
+        };
+        let inside = |d: i64| -> bool {
+            let c = g.contig_of(d.max(0) as u64);
+            let p = d - g.starts[c] as i64;
+            self.targets[..self.n_targets].iter().enumerate().any(|(i, t)| t.chrom == g.names[c] && p >= t.start as i64 - 200 && p < (t.start + self.idx.seqs[i].len() as u64) as i64 + 200)
+        };
+        let same_contig = |a: i64, b: i64| g.contig_of(a.max(0) as u64) == g.contig_of(b.max(0) as u64);
+        // score of a pair of places; a mate without a place is rescued next to the other one
+        type Pl = Option<(bool, i64)>;
+        let memo: std::cell::RefCell<Vec<((usize, bool, i64), (i32, Pl))>> = std::cell::RefCell::new(vec![]);
+        let memo_at: std::cell::RefCell<Vec<((usize, bool, i64), i32)>> = std::cell::RefCell::new(vec![]);
+        let pair_full = |a: Pl, b: Pl| -> (i32, i64, Pl, Pl) {
+            let one = |k: usize, me: Pl, other: Pl| -> (i32, Pl) {
+                match (me, other) {
+                    (Some((rev, d)), _) => {
+                        let key = (k, rev, d);
+                        if let Some(&(_, v)) = memo_at.borrow().iter().find(|m| m.0 == key) {
+                            return (v, me);
+                        }
+                        let v = g.score_at(q[k].0, q[k].1, rev, d, sc);
+                        memo_at.borrow_mut().push((key, v));
+                        (v, me)
+                    }
+                    // the mate lies downstream of a forward partner, upstream of a reverse one
+                    (None, Some((rev, d))) => {
+                        let key = (k, rev, d);
+                        if let Some(&(_, v)) = memo.borrow().iter().find(|m| m.0 == key) {
+                            return v;
+                        }
+                        let ql = q[k].0.len() as i64;
+                        let (lo, hi) = if *G_DIR { if rev { (d + ql - INS, d + ql) } else { (d, d + INS) } } else { (d - INS, d + INS) };
+                        // the mate's minimizers of any copy number inside the window give its
+                        // diagonals; the best supported one is aligned (no anchor: full search, or none)
+                        let v = if *G_RESCUE_ANCH {
+                            let ds = g.window_diags(q[k].0, !rev, lo, hi);
+                            let mut best: Option<(usize, i64)> = None;
+                            let mut i = 0;
+                            while i < ds.len() {
+                                let mut j = i + 1;
+                                while j < ds.len() && ds[j] - ds[j - 1] <= 24 {
+                                    j += 1;
+                                }
+                                if best.is_none_or(|b| j - i > b.0) {
+                                    best = Some((j - i, ds[i + (j - i) / 2]));
+                                }
+                                i = j;
+                            }
+                            match best {
+                                Some((_, dd)) => (g.score_at(q[k].0, q[k].1, !rev, dd, sc), Some((!rev, dd))),
+                                None if *G_RESCUE_SW => (g.rescue(q[k].0, q[k].1, !rev, lo, hi, sc).0, None),
+                                None => (0, None),
+                            }
+                        } else {
+                            (g.rescue(q[k].0, q[k].1, !rev, lo, hi, sc).0, None)
+                        };
+                        memo.borrow_mut().push((key, v));
+                        v
+                    }
+                    _ => (0, None),
+                }
+            };
+            let (u, v) = (one(0, a, b), one(1, b, a));
+            (u.0 + v.0, a.or(b).map_or(0, |p| p.1), u.1, v.1)
+        };
+        let pair_score = |a: Pl, b: Pl| -> (i32, i64) {
+            let r = pair_full(a, b);
+            (r.0, r.1)
+        };
+        // quality-aware score of a pair of places (a mismatch at a low base quality costs less);
+        // a mate without a place keeps its plain score, scaled
+        let qual_score = |a: Pl, b: Pl| -> i32 {
+            let (_, _, u, v) = pair_full(a, b);
+            let mut t = 0;
+            for (k, pl, z) in [(0usize, u, x), (1usize, v, y)] {
+                t += match pl {
+                    Some((rev, d)) => g.score_at_q(q[k].0, q[k].1, &z.qual, rev, d, sc),
+                    None => 0,
+                };
+            }
+            t
+        };
+        let (pa, pb) = (p1.and_then(diag), p2.and_then(diag));
+        let s_panel = pair_score(pa, pb).0;
+        let mut an = vec![];
+        let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
+        let mut ties_out: Vec<i64> = Vec::new();
+        let (mut in_pair, mut out_pair): ((Pl, Pl), (Pl, Pl)) = ((pa, pb), (None, None));
+        // tiers of the copy limit: most pairs from elsewhere show their place with few copies; a pair
+        // of a high-copy repeat (Alu, L1) needs its minimizers with up to PJALIGN_G_OCC_HI copies
+        let mut tiers: Vec<usize> = if *G_OCC_HI > *G_OCC { vec![*G_OCC, *G_OCC_HI] } else { vec![*G_OCC] };
+        let strict = G_STRICT.get();
+        if strict > 0 && *EMPTY_GOCC > *tiers.last().unwrap() {
+            tiers.push(*EMPTY_GOCC);
+        }
+        let mut blind_done = false;
+        let mut ti = 0;
+        while ti < tiers.len() {
+        let occ = tiers[ti];
+        let tp = std::time::Instant::now();
+        g.anchors(&x.seq, occ, &mut an);
+        let l1 = places(&mut an);
+        g.anchors(&y.seq, occ, &mut an);
+        let l2 = places(&mut an);
+        crate::genome::prof_add(4, tp);
+        let mut cands: Vec<(u32, Option<Place>, Option<Place>)> = vec![];
+        // all pairs of places within an insert (l2 by diagonal, a window per place of l1)
+        let mut s2: Vec<Place> = l2.iter().take(*G_PLACES).copied().collect();
+        s2.sort_unstable_by_key(|p| p.d);
+        for a in l1.iter().take(*G_PLACES) {
+            let lo = s2.partition_point(|p| p.d < a.d - INS);
+            for b in s2[lo..].iter().take_while(|p| p.d <= a.d + INS) {
+                if a.rev != b.rev && same_contig(a.d, b.d) {
+                    cands.push((a.n + b.n, Some(*a), Some(*b)));
+                }
+            }
+        }
+        // single places of one mate: the best few outside the targets and inside them (a read of
+        // a tandem repeat in a target, such as the LPA kringles, has many places there)
+        for (k, l) in [(0, &l1), (1, &l2)] {
+            for want_in in [false, true] {
+                for p in l.iter().filter(|p| inside(p.d) == want_in).take(if want_in { *G_IN } else { 3 }) {
+                    cands.push(if k == 0 { (p.n, Some(*p), None) } else { (p.n, None, Some(*p)) });
+                }
+            }
+        }
+        // last tier: places of the mate with many places (a repeat) paired with its partner's
+        // minimizers of any copy number inside the insert window (the partner's own places may all
+        // be over the copy limit)
+        if *G_WIN > 0 && ti + 1 == tiers.len() {
+            let ql = [x.seq.len() as i64, y.seq.len() as i64];
+            for (k, l) in [(0usize, &l1), (1usize, &l2)] {
+                let o = 1 - k;
+                let runs = g.runs(q[o].0);
+                for p in l.iter().filter(|p| !inside(p.d)).take(*G_WIN) {
+                    // the partner lies downstream of a forward place, upstream of a reverse one
+                    let (lo, hi) = if p.rev { (p.d + ql[k] - INS, p.d + ql[k]) } else { (p.d, p.d + INS) };
+                    if let Some((n, d)) = g.runs_in(&runs, q[o].0.len(), !p.rev, lo, hi) {
+                        let other = Place { rev: !p.rev, d, n };
+                        cands.push(if k == 0 { (p.n + n, Some(*p), Some(other)) } else { (p.n + n, Some(other), Some(*p)) });
+                    }
+                }
+            }
+        }
+        cands.sort_by(|u, v| v.0.cmp(&u.0));
+        let ins_of = |a: Option<Place>, b: Option<Place>| a.is_some_and(|p| inside(p.d)) || b.is_some_and(|p| inside(p.d));
+        let (mut n_in, mut n_out) = (0, 0);
+        for &(_, a, b) in cands.iter() {
+            let ins = ins_of(a, b);
+            let n = if ins { &mut n_in } else { &mut n_out };
+            if *n >= if strict > 0 { *EMPTY_CANDS } else { *G_CANDS } {
+                continue;
+            }
+            *n += 1;
+            let (pa_, pb_) = (a.map(|p| (p.rev, p.d)), b.map(|p| (p.rev, p.d)));
+            let (s, d) = pair_score(pa_, pb_);
+            if ins {
+                if s > best_in {
+                    best_in = s;
+                    in_pair = (pa_, pb_);
+                }
+            } else if s > best_out {
+                best_out = s;
+                at_out = d;
+                out_pair = (pa_, pb_);
+                ties_out.clear();
+                ties_out.push(d);
+            } else if s == best_out && ties_out.iter().all(|&t| (t - d).abs() > 500) {
+                ties_out.push(d);
+            }
+        }
+        if *G_DEBUG {
+            let c = g.contig_of(at_out.max(0) as u64);
+            eprintln!("gdb\t{}\t{s_panel}\t{best_in}\t{best_out}\t{}:{}\t{}\t{}\t{}\t{}", x.name, g.names[c], at_out - g.starts[c] as i64, l1.len(), l2.len(), cands.len(), ties_out.len());
+        }
+        // a lower tier decides only when it also saw a place in the targets: else the pair's own
+        // copy may be one of the high-copy minimizers that the next tier looks at
+        // a second-try pair needs its place in the targets ahead of every place outside: once one
+        // outside comes close, more tiers cannot save it
+        if strict > 0 && best_out > 0 && best_out + strict > best_in {
+            break;
+        }
+        if ti + 1 == tiers.len() {
+            // no place at all, outside or inside: every minimizer of both mates is over the copy
+            // limit (a young L1); one more tier with all minimizers of the index
+            if *G_BLIND > *tiers.last().unwrap() && !blind_done && best_out == 0 && l1.is_empty() && l2.is_empty() {
+                blind_done = true;
+                G_BLIND_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tiers.push(*G_BLIND);
+                ti += 1;
+                continue;
+            }
+            break;
+        }
+        if best_out > best_in + *G_MARGIN && (n_in > 0 || !*G_SEEN_IN || best_out > best_in + *G_EARLY) {
+            break;
+        }
+        ti += 1;
+        }
+        if strict > 0 {
+            return !(best_out > 0 && best_in >= best_out + strict);
+        }
+        if best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K) {
+            return true;
+        }
+        // close call (tie or inside the margin): the base qualities decide; sequencing errors sit
+        // on low qualities, differences between copies on any
+        if *G_QUAL >= 0 && best_out > 0 && best_out >= best_in && out_pair.0.or(out_pair.1).is_some() {
+            let (qi, qo) = (qual_score(in_pair.0, in_pair.1), qual_score(out_pair.0, out_pair.1));
+            if *G_DEBUG {
+                eprintln!("gq\t{}\t{best_in}\t{best_out}\t{qi}\t{qo}", x.name);
+            }
+            return qo > qi + *G_QUAL;
+        }
+        false
     }
 }
 
@@ -1252,7 +1539,10 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
         let got: Vec<Option<Vec<Rec>>> = b1
             .par_iter()
             .zip(b2.par_iter())
-            .map(|(x, y)| match self_screen(panel, x, y) {
+            .map(|(x, y)| {
+                let st = aln::PairState::enter();
+                let strict = G_STRICT.replace(0);
+                let r = match self_screen(panel, x, y) {
                 0 => None,
                 1 => Some(panel.align_pair(x, y)),
                 v => {
@@ -1260,7 +1550,28 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                     aln::OCC_CAP.set(if v == 3 { *ALIGN_OCC2 } else { *ALIGN_OCC });
                     aln::ALIGN_CAP.set(if v == 3 { 1 } else { *ALIGN_CHAINS });
                     aln::CAP_TARGETS.set(panel.n_targets);
-                    let r = panel.align_pair(x, y);
+                    let mut r = panel.align_pair(x, y);
+                    // nothing in the targets: the anchor limit can hide a target copy of a repeat with
+                    // many decoy copies (an L1 in the MHC); a pair (nearly) wholly made of target 31-mers
+                    // is aligned once more with a high limit, and a strict whole-genome check judges it
+                    if r.is_empty() && *EMPTY_OCC > 0 && crate::genome::G.get().is_some() && panel.target_kmers(&x.seq).min(panel.target_kmers(&y.seq)) >= *EMPTY_T
+                        && (!*EMPTY_U61 || panel.unique61_known(&x.seq) || panel.unique61_known(&y.seq))
+                    {
+                        EMPTY_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        aln::OCC_CAP.set(0);
+                        aln::OCC_OVERRIDE.set(*EMPTY_OCC);
+                        if *EMPTY_CHAINS > 0 {
+                            aln::ALIGN_CAP.set(*EMPTY_CHAINS);
+                        }
+                        G_STRICT.set(*EMPTY_MARGIN);
+                        if *EMPTY_ONLY {
+                            aln::ONLY_SEQS.set(panel.n_targets);
+                        }
+                        r = panel.align_pair(x, y);
+                        aln::ONLY_SEQS.set(0);
+                        G_STRICT.set(0);
+                        aln::OCC_OVERRIDE.set(0);
+                    }
                     aln::OCC_CAP.set(0);
                     aln::ALIGN_CAP.set(0);
                     if r.is_empty() && *FB_DEBUG {
@@ -1268,6 +1579,10 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                     }
                     Some(r)
                 }
+                };
+                st.leave();
+                G_STRICT.set(strict);
+                r
             })
             .collect();
         for g in got.into_iter().flatten() {
@@ -1329,6 +1644,21 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
     let near = |t: u32, d: u32| d <= t + *ALIGN_DM2;
     if *ALIGN_DM2 > *ALIGN_DM && near(ax, bx) && near(ay, by) { 3 } else { 0 }
 }
+thread_local! {
+    /// a pair aligned only on the second try (EMPTY_OCC) stays only when the whole-genome check, with
+    /// one more tier of the copy limit (EMPTY_GOCC), finds places outside and its place in the
+    /// targets beats them all by this many points
+    static G_STRICT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+static EMPTY_U61: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_U61", "").is_ok_and(|v| v != "0"));
+static EMPTY_ONLY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_ONLY", "").map_or(true, |v| v != "0"));
+static EMPTY_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(16));
+static EMPTY_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
+static EMPTY_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100000));
+static EMPTY_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(300));
+static EMPTY_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
+static EMPTY_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
+pub static EMPTY_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ALIGN_SUM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(130));
 static ALIGN_SUM_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(25));
 static ALIGN_DM2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
