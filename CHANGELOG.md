@@ -20,8 +20,10 @@
   100: 93 at equal CPU.
 - Whole-genome check: places by count of minimizers through a counting sort over the diagonal
   order (same output).
-- 61-mer test against the rest of the genome: the filter words of the next 8 61-mers are fetched
-  from memory ahead (same output).
+- 61-mer tests against the rest of the genome: the filter words of the next 8 61-mers are fetched
+  from memory ahead; the test for genome-unique 61-mers of the targets fetches the panel words of
+  all 61-mers, then the genome words of those in the panel, before reading them (same output,
+  about 2 % less CPU).
 - Whole-genome check: when no place at all was found (every minimizer of both mates over the copy
   limit, a young L1), one more tier with all minimizers of the index (`PJALIGN_G_BLIND`, 20000,
   0 = off). Reads from elsewhere with MAPQ < 20 7 -> 5.

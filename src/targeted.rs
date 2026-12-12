@@ -1190,13 +1190,31 @@ impl Panel {
         U61_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(b) = ELSEWHERE.get() else { return false };
         let inp = |k: u64| pbit_hashes(k).iter().all(|&i| self.pbits[i >> 6] >> (i & 63) & 1 != 0);
-        let mut n = 0u32;
-        long_kmers(s, *EK, |_, k| {
-            if n < *U61_MIN && inp(k) && !bloom_has(b, k) {
-                n += 1;
+        // the filter words are requested side by side before they are read (cache misses in two
+        // filters of 2 GB): first the panel words of all 61-mers, then the genome words of those in
+        // the panel; same count as one pass
+        U61_BUF.with(|buf| {
+            let mut ks = buf.borrow_mut();
+            ks.clear();
+            long_kmers(s, *EK, |_, k| {
+                pbit_hashes(k).iter().for_each(|&i| prefetch_word(&self.pbits, i >> 6));
+                ks.push(k);
+            });
+            ks.retain(|&k| inp(k));
+            for &k in ks.iter() {
+                bloom_hashes(k).iter().for_each(|&i| prefetch_word(b, i >> 6));
             }
-        });
-        n >= *U61_MIN
+            let mut n = 0u32;
+            for &k in ks.iter() {
+                if !bloom_has(b, k) {
+                    n += 1;
+                    if n >= *U61_MIN {
+                        break;
+                    }
+                }
+            }
+            n >= *U61_MIN
+        })
     }
 
     pub fn has_unique(&self, s: &[u8]) -> bool {
@@ -1738,6 +1756,7 @@ static ALIGN_WEAK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate:
 static SCREEN_PREFETCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SCREEN_PREFETCH", "").map_or(true, |v| v != "0"));
 thread_local! {
     static SCREEN_BUF: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    static U61_BUF: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 #[inline]
 fn prefetch_word(v: &[u64], i: usize) {
