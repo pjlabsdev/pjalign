@@ -30,14 +30,14 @@ static GW: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switc
 static DBG2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_G_DEBUG2").is_ok());
 
 /// counters: [score_at calls, ns], [rescue calls, ns], [anchors+places ns, calls]
-pub static PROF: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+pub static PROF: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 pub fn prof_add(i: usize, t: std::time::Instant) {
     PROF[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     PROF[i + 1].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 }
 pub fn prof() -> String {
     let g = |i: usize| PROF[i].load(std::sync::atomic::Ordering::Relaxed);
-    format!("score_at {} ({:.1} s), rescue {} ({:.1} s), places {} ({:.1} s)", g(0), g(1) as f64 / 1e9, g(2), g(3) as f64 / 1e9, g(4), g(5) as f64 / 1e9)
+    format!("score_at {} ({:.1} s), rescue {} ({:.1} s), places {} ({:.1} s), second tries {} ({:.1} s), their checks {} ({:.1} s)", g(0), g(1) as f64 / 1e9, g(2), g(3) as f64 / 1e9, g(4), g(5) as f64 / 1e9, g(6), g(7) as f64 / 1e9, g(8), g(9) as f64 / 1e9)
 }
 
 pub struct Genome {
@@ -410,7 +410,48 @@ fn pack(rev: bool, d: i64, qp: u32) -> u64 {
 }
 
 /// anchors grouped into places (diagonals within 24 of each other), most anchors first
+/// places in diagonal order: `places` before its final sort is in (strand, diagonal) order; the two
+/// strands merged
+pub fn places_by_d(a: &mut [u64]) -> (Vec<Place>, Vec<Place>) {
+    let by_n = places_unsorted(a);
+    let k = by_n.partition_point(|p| !p.rev);
+    let (f, r) = by_n.split_at(k);
+    let mut by_d = Vec::with_capacity(by_n.len());
+    let (mut i, mut j) = (0, 0);
+    while i < f.len() || j < r.len() {
+        if j == r.len() || (i < f.len() && f[i].d <= r[j].d) {
+            by_d.push(f[i]);
+            i += 1;
+        } else {
+            by_d.push(r[j]);
+            j += 1;
+        }
+    }
+    // by count of minimizers (few values), descending, each in diagonal order: a counting sort
+    let top = by_d.iter().map(|p| p.n as usize).max().unwrap_or(0);
+    let mut start = vec![0usize; top + 2];
+    for p in &by_d {
+        start[top - p.n as usize + 1] += 1;
+    }
+    for i in 1..start.len() {
+        start[i] += start[i - 1];
+    }
+    let mut by_n = vec![Place { rev: false, d: 0, n: 0 }; by_d.len()];
+    for p in &by_d {
+        let k = &mut start[top - p.n as usize];
+        by_n[*k] = *p;
+        *k += 1;
+    }
+    (by_n, by_d)
+}
+
 pub fn places(a: &mut [u64]) -> Vec<Place> {
+    let mut out = places_unsorted(a);
+    out.sort_unstable_by(|x, y| y.n.cmp(&x.n).then(x.d.cmp(&y.d)));
+    out
+}
+
+fn places_unsorted(a: &mut [u64]) -> Vec<Place> {
     a.sort_unstable();
     let rev = |x: u64| x >> 63 != 0;
     let dg = |x: u64| ((x >> 10) & ((1u64 << 53) - 1)) as i64 - DOFF;
@@ -434,7 +475,6 @@ pub fn places(a: &mut [u64]) -> Vec<Place> {
         out.push(Place { rev: rev(a[i]), d: dg(a[i + (j - i) / 2]), n });
         i = j;
     }
-    out.sort_unstable_by(|x, y| y.n.cmp(&x.n).then(x.d.cmp(&y.d)));
     out
 }
 

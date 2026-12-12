@@ -2,18 +2,24 @@
 
 ## Unreleased
 
-- Second try of empty cheap-pass pairs: a pair whose place in the targets scores more than
-  `PJALIGN_EMPTY_SMIN` (40) points below a perfect fit is left out without the whole-genome check
-  (reads of other copies of a repeat differ by a few per cent; those of the target copy fit it
-  nearly perfectly). The check then costs little, and the second try starts at 60 target 31-mers
-  per mate (`PJALIGN_EMPTY_T`, was 100) with an anchor limit of 150 (`PJALIGN_EMPTY_OCC`, was 300)
-  and 2 chains (`PJALIGN_EMPTY_CHAINS`, was 5): not aligned 101 -> 86, rest unchanged.
+- Second try of empty cheap-pass pairs: a pair whose records fall short of a perfect fit by more
+  than `PJALIGN_EMPTY_SMIN` (40) points (a mismatch costs 10, a clipped base 2) is left out without
+  the whole-genome check, and so is one whose place in the targets scores that far below a perfect
+  fit (reads of other copies of a repeat differ by a few per cent; those of the target copy fit it
+  nearly perfectly): 85 % of these checks are saved. The second try then starts at 80 target
+  31-mers per mate (`PJALIGN_EMPTY_T`, was 100) with an anchor limit of 150 (`PJALIGN_EMPTY_OCC`,
+  was 300) and 2 chains (`PJALIGN_EMPTY_CHAINS`, was 5).
 - Cheap pass: a pair with at least 110 target 31-mers together (`PJALIGN_ALIGN_SUM_LO`, 0 = off;
-  each mate at least `PJALIGN_ALIGN_SUM_MIN`) is aligned as well, with one chain
-  (`PJALIGN_ALIGN_LO_CHAINS`, 1): mates with a few sequencing errors in a repeat-rich stretch, where
-  each error costs up to 31 target 31-mers. Not aligned 86 -> 74; wrong, wrong with MAPQ < 20 and
-  reads from elsewhere unchanged (1, 38, 5). Both together about 4-8 % more CPU.
-
+  each mate at least `PJALIGN_ALIGN_SUM_MIN`) and no more decoy than target 31-mers per mate
+  (`PJALIGN_ALIGN_LO_DM`, 0) is aligned as well, with one chain (`PJALIGN_ALIGN_LO_CHAINS`): mates
+  with a few sequencing errors in a repeat-rich stretch, where each error costs up to 31 target
+  31-mers.
+- Both: not aligned 101 -> 86 (minimap2 110); wrong, wrong with MAPQ < 20 and reads from elsewhere
+  unchanged (1, 38, 5); about 4 % more CPU (A/B in one run, twice). Measured on the way: second
+  try from 60 target 31-mers and `PJALIGN_ALIGN_LO_DM` 25: 74 not aligned but 20 % more CPU; from
+  100: 93 at equal CPU.
+- Whole-genome check: places by count of minimizers through a counting sort over the diagonal
+  order (same output).
 - Whole-genome check: when no place at all was found (every minimizer of both mates over the copy
   limit, a young L1), one more tier with all minimizers of the index (`PJALIGN_G_BLIND`, 20000,
   0 = off). Reads from elsewhere with MAPQ < 20 7 -> 5.

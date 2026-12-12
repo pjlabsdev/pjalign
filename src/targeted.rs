@@ -1263,8 +1263,24 @@ impl Panel {
         if let Some(g) = crate::genome::G.get() {
             let (p1, p2) = (h1.iter().find(|z| !z.supp), h2.iter().find(|z| !z.supp));
             if (p1.is_some() || p2.is_some()) && (G_STRICT.get() > 0 || [p1, p2].iter().any(|p| p.map_or(true, |z| z.mapq < *G_MQ))) {
+                // a second-try pair whose records already fall short of a perfect fit by more than
+                // EMPTY_SMIN (a mismatch costs a + b, a clipped base a) needs no look at the genome
+                if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 {
+                    if let (Some(a), Some(b)) = (p1, p2) {
+                        let sc = &self.idx.opts.sc;
+                        let pen = |z: &Hit| z.nm * (sc.a + sc.b) + z.cigar.iter().filter(|c| c.1 == 'S').map(|c| c.0 as i32).sum::<i32>() * sc.a;
+                        if pen(a) + pen(b) > *EMPTY_SMIN {
+                            return vec![];
+                        }
+                    }
+                }
                 G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if self.better_elsewhere(g, x, y, p1, p2) {
+                let tc = std::time::Instant::now();
+                let gone = self.better_elsewhere(g, x, y, p1, p2);
+                if G_STRICT.get() > 0 {
+                    crate::genome::prof_add(8, tc);
+                }
+                if gone {
                     G_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return vec![];
                 }
@@ -1277,7 +1293,7 @@ impl Panel {
     /// the targets? Both scored the same way (banded local alignment of each mate at its place; a
     /// mate without a place of its own is looked for next to its partner)
     fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> bool {
-        use crate::genome::{places, Place};
+        use crate::genome::Place;
         let sc = &self.idx.opts.sc;
         let (r1, r2) = (aln::revcomp(&x.seq), aln::revcomp(&y.seq));
         let q = [(&x.seq[..], &r1[..]), (&y.seq[..], &r2[..])];
@@ -1393,14 +1409,19 @@ impl Panel {
         let occ = tiers[ti];
         let tp = std::time::Instant::now();
         g.anchors(&x.seq, occ, &mut an);
-        let l1 = places(&mut an);
+        let l1 = crate::genome::places_by_d(&mut an).0;
         g.anchors(&y.seq, occ, &mut an);
-        let l2 = places(&mut an);
+        let (l2, l2d) = crate::genome::places_by_d(&mut an);
         crate::genome::prof_add(4, tp);
         let mut cands: Vec<(u32, Option<Place>, Option<Place>)> = vec![];
         // all pairs of places within an insert (l2 by diagonal, a window per place of l1)
-        let mut s2: Vec<Place> = l2.iter().take(*G_PLACES).copied().collect();
-        s2.sort_unstable_by_key(|p| p.d);
+        let s2: Vec<Place> = if *G_PLACES < l2.len() {
+            let mut s: Vec<Place> = l2.iter().take(*G_PLACES).copied().collect();
+            s.sort_unstable_by_key(|p| p.d);
+            s
+        } else {
+            l2d
+        };
         for a in l1.iter().take(*G_PLACES) {
             let lo = s2.partition_point(|p| p.d < a.d - INS);
             for b in s2[lo..].iter().take_while(|p| p.d <= a.d + INS) {
@@ -1564,6 +1585,9 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                         && (!*EMPTY_U61 || panel.unique61_known(&x.seq) || panel.unique61_known(&y.seq))
                     {
                         EMPTY_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if *FB_DEBUG {
+                            eprintln!("fb-retry {}", x.name);
+                        }
                         aln::OCC_CAP.set(0);
                         aln::OCC_OVERRIDE.set(*EMPTY_OCC);
                         if *EMPTY_CHAINS > 0 {
@@ -1573,7 +1597,9 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                         if *EMPTY_ONLY {
                             aln::ONLY_SEQS.set(panel.n_targets);
                         }
+                        let tr = std::time::Instant::now();
                         r = panel.align_pair(x, y);
+                        crate::genome::prof_add(6, tr);
                         aln::ONLY_SEQS.set(0);
                         G_STRICT.set(0);
                         aln::OCC_OVERRIDE.set(0);
@@ -1651,6 +1677,9 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
         return 0;
     }
     if ok(ax, bx) && ok(ay, by) {
+        if !full && !(bx <= ax + *ALIGN_LO_DM && by <= ay + *ALIGN_LO_DM) {
+            return 0;
+        }
         return if full { 2 } else { 4 };
     }
     if !full {
@@ -1673,12 +1702,13 @@ static EMPTY_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| cra
 static EMPTY_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
 static EMPTY_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100000));
 static EMPTY_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(150));
-static EMPTY_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
+static EMPTY_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(80));
 static EMPTY_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(2));
 pub static EMPTY_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ALIGN_SUM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(130));
 static ALIGN_SUM_LO: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM_LO", "").ok().and_then(|v| v.parse().ok()).unwrap_or(110));
 static ALIGN_LO_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_LO_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
+static ALIGN_LO_DM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_LO_DM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static ALIGN_SUM_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(25));
 static ALIGN_DM2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
 static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));
