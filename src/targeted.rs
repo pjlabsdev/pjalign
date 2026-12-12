@@ -517,9 +517,25 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
     // longer reach PCT, so the remaining Bloom lookups (cache misses) are skipped
     let all = (q.len() + 1).saturating_sub(*EK) as u32;
     let mut miss = 0u32;
-    long_kmers(&q.to_ascii_uppercase(), *EK, |_, k| {
-        if miss * 100 > all * (100 - *ELSEWHERE_PCT) || own.contains(&k) {
-            return;
+    // the 61-mers to look up, their filter words fetched from memory some steps ahead (a lookup is
+    // up to three cache misses in a filter of 2 GB)
+    let qu = q.to_ascii_uppercase();
+    let mut ks: Vec<u64> = Vec::with_capacity(q.len());
+    long_kmers(&qu, *EK, |_, k| {
+        if !own.contains(&k) {
+            ks.push(k);
+        }
+    });
+    const AHEAD: usize = 8;
+    for &k in ks.iter().take(AHEAD) {
+        bloom_hashes(k).iter().for_each(|&i| prefetch_word(b, i >> 6));
+    }
+    for (j, &k) in ks.iter().enumerate() {
+        if miss * 100 > all * (100 - *ELSEWHERE_PCT) {
+            break;
+        }
+        if let Some(&f) = ks.get(j + AHEAD) {
+            bloom_hashes(f).iter().for_each(|&i| prefetch_word(b, i >> 6));
         }
         n += 1;
         if bloom_has(b, k) {
@@ -527,14 +543,14 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
         } else {
             miss += 1;
         }
-    });
+    }
     let mut r = n >= *ELSEWHERE_MIN && hit * 100 >= n * *ELSEWHERE_PCT;
     // a read with sequencing errors of its own: the 61-mers over its errors are nowhere, so the share
     // test fails; it still comes from elsewhere when clearly more of its 61-mers occur outside the
     // panel than at its place here
     if !r && *ELSEWHERE_MARGIN > 0 {
         let (mut here, mut there) = (0u32, 0u32);
-        long_kmers(&q.to_ascii_uppercase(), *EK, |_, k| {
+        long_kmers(&qu, *EK, |_, k| {
             if own.contains(&k) {
                 here += 1;
             } else if bloom_has(b, k) {
