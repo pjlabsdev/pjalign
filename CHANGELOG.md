@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read filter: every 8th 31-mer of a read is looked up first (`PJALIGN_SCREEN_SKIP`, 1 = off); a
+  read without a target bit among them (most reads come from elsewhere) is left out without the
+  rest of the lookups. Same output, about 4 % less CPU.
+
 - Filter of the genome's 61-mers outside the panel in blocks of one cache line (all three bits of
   a 61-mer in one 512-bit block, `PJALIGN_BLOOM_BLOCK`, 0 = the old filter): one memory access per
   lookup instead of three. New cache file REF.<suffix>.bloom61b (2 GB, built once in about 7 min

@@ -1146,13 +1146,29 @@ impl Panel {
         if *SCREEN_PREFETCH {
             // all filter words of the read are requested from memory side by side before they are read
             // (one cache miss per 31-mer otherwise waits in turn); same answer as the scan below
+            let skip = *SCREEN_SKIP;
+            let mut gone = false;
             SCREEN_BUF.with(|b| {
                 let mut b = b.borrow_mut();
                 b.clear();
-                kmers_lut(s, |k| {
+                kmers_lut(s, |k| b.push(k));
+                // a read from elsewhere (most of them) has no target 31-mer at all: every skip-th
+                // 31-mer is looked at first, and without a target bit among them the read is left out
+                if skip > 1 && b.len() >= 2 * skip {
+                    for &k in b.iter().step_by(skip) {
+                        prefetch_word(&self.ubits, uword(k).0);
+                    }
+                    if b.iter().step_by(skip).all(|&k| {
+                        let (i, _, tm) = uword(k);
+                        self.ubits[i] & tm == 0
+                    }) {
+                        gone = true;
+                        return;
+                    }
+                }
+                for &k in b.iter() {
                     prefetch_word(&self.ubits, uword(k).0);
-                    b.push(k);
-                });
+                }
                 for &k in b.iter() {
                     let (i, u, tm) = uword(k);
                     let w = self.ubits[i];
@@ -1165,6 +1181,9 @@ impl Panel {
                     }
                 }
             });
+            if gone {
+                return (false, 0);
+            }
             return (n >= 2, t);
         }
         kmers_while(s, |k| {
@@ -1770,6 +1789,7 @@ static FB_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::en
 static ALIGN_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(3));
 static ALIGN_STRONG: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_STRONG", "").ok().and_then(|v| v.parse().ok()).unwrap_or(115));
 static ALIGN_WEAK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_WEAK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+static SCREEN_SKIP: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SCREEN_SKIP", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
 static SCREEN_PREFETCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SCREEN_PREFETCH", "").map_or(true, |v| v != "0"));
 thread_local! {
     static SCREEN_BUF: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
