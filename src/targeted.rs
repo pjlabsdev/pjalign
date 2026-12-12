@@ -1370,6 +1370,12 @@ impl Panel {
         };
         let (pa, pb) = (p1.and_then(diag), p2.and_then(diag));
         let s_panel = pair_score(pa, pb).0;
+        // a second-try pair (strict) comes from a copy of a repeat: the reads of the target copy fit
+        // it nearly perfectly, those of other copies (diverged by a few per cent) are left out here
+        // without a look at the genome
+        if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 && s_panel < sc.a * (x.seq.len() + y.seq.len()) as i32 - *EMPTY_SMIN {
+            return true;
+        }
         let mut an = vec![];
         let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
         let mut ties_out: Vec<i64> = Vec::new();
@@ -1459,7 +1465,7 @@ impl Panel {
         }
         if *G_DEBUG {
             let c = g.contig_of(at_out.max(0) as u64);
-            eprintln!("gdb\t{}\t{s_panel}\t{best_in}\t{best_out}\t{}:{}\t{}\t{}\t{}\t{}", x.name, g.names[c], at_out - g.starts[c] as i64, l1.len(), l2.len(), cands.len(), ties_out.len());
+            eprintln!("gdb{strict}\t{}\t{s_panel}\t{best_in}\t{best_out}\t{}:{}\t{}\t{}\t{}\t{}", x.name, g.names[c], at_out - g.starts[c] as i64, l1.len(), l2.len(), cands.len(), ties_out.len());
         }
         // a lower tier decides only when it also saw a place in the targets: else the pair's own
         // copy may be one of the high-copy minimizers that the next tier looks at
@@ -1548,7 +1554,7 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                 v => {
                     // a pair without unique k-mers ends with MAPQ 0: a cheap placement is enough
                     aln::OCC_CAP.set(if v == 3 { *ALIGN_OCC2 } else { *ALIGN_OCC });
-                    aln::ALIGN_CAP.set(if v == 3 { 1 } else { *ALIGN_CHAINS });
+                    aln::ALIGN_CAP.set(if v == 3 { 1 } else if v == 4 { *ALIGN_LO_CHAINS } else { *ALIGN_CHAINS });
                     aln::CAP_TARGETS.set(panel.n_targets);
                     let mut r = panel.align_pair(x, y);
                     // nothing in the targets: the anchor limit can hide a target copy of a repeat with
@@ -1624,7 +1630,13 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
             || (*ALIGN_STRONG > 0 && a.max(b) >= *ALIGN_STRONG && a.min(b) >= *ALIGN_WEAK)
             || (*ALIGN_SUM > 0 && a + b >= *ALIGN_SUM && a.min(b) >= *ALIGN_SUM_MIN)
     };
-    if *ALIGN_T == 0 || !pass(tx, ty) {
+    // a lower sum (ALIGN_SUM_LO) lets in mates with a few sequencing errors in a repeat-rich stretch,
+    // where each error costs up to 31 target 31-mers; they are aligned with one chain (code 4)
+    let lo = |a: u32, b: u32| *ALIGN_SUM_LO > 0 && a + b >= *ALIGN_SUM_LO && a.min(b) >= *ALIGN_SUM_MIN;
+    if *ALIGN_T == 0 || !(pass(tx, ty) || lo(tx, ty)) {
+        if *FB_DEBUG {
+            eprintln!("fb0 {} {tx} {ty}", x.name);
+        }
         return 0;
     }
     // distinct k-mers only: a tandem repeat (poly-A, satellite) repeats one target 31-mer many times
@@ -1634,11 +1646,15 @@ fn self_screen(panel: &Panel, x: &Fq, y: &Fq) -> u8 {
         eprintln!("fbc {} {ax} {bx} {ay} {by}", x.name);
     }
     let ok = |t: u32, d: u32| !*ALIGN_DECOY || d <= t + *ALIGN_DM;
-    if !pass(ax, ay) {
+    let full = pass(ax, ay);
+    if !full && !lo(ax, ay) {
         return 0;
     }
     if ok(ax, bx) && ok(ay, by) {
-        return 2;
+        return if full { 2 } else { 4 };
+    }
+    if !full {
+        return 0;
     }
     // nearer to a decoy: still placed, but with a single target chain (ALIGN_DM2 more decoy 31-mers)
     let near = |t: u32, d: u32| d <= t + *ALIGN_DM2;
@@ -1650,16 +1666,19 @@ thread_local! {
     /// targets beats them all by this many points
     static G_STRICT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
+static EMPTY_SMIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_SMIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
 static EMPTY_U61: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_U61", "").is_ok_and(|v| v != "0"));
 static EMPTY_ONLY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_ONLY", "").map_or(true, |v| v != "0"));
 static EMPTY_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(16));
 static EMPTY_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
 static EMPTY_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100000));
-static EMPTY_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(300));
-static EMPTY_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
-static EMPTY_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
+static EMPTY_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(150));
+static EMPTY_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
+static EMPTY_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(2));
 pub static EMPTY_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ALIGN_SUM: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(130));
+static ALIGN_SUM_LO: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM_LO", "").ok().and_then(|v| v.parse().ok()).unwrap_or(110));
+static ALIGN_LO_CHAINS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_LO_CHAINS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
 static ALIGN_SUM_MIN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_SUM_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(25));
 static ALIGN_DM2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_DM2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
 static ALIGN_T2: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(*ALIGN_T));

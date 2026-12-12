@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Second try of empty cheap-pass pairs: a pair whose place in the targets scores more than
+  `PJALIGN_EMPTY_SMIN` (40) points below a perfect fit is left out without the whole-genome check
+  (reads of other copies of a repeat differ by a few per cent; those of the target copy fit it
+  nearly perfectly). The check then costs little, and the second try starts at 60 target 31-mers
+  per mate (`PJALIGN_EMPTY_T`, was 100) with an anchor limit of 150 (`PJALIGN_EMPTY_OCC`, was 300)
+  and 2 chains (`PJALIGN_EMPTY_CHAINS`, was 5): not aligned 101 -> 86, rest unchanged.
+- Cheap pass: a pair with at least 110 target 31-mers together (`PJALIGN_ALIGN_SUM_LO`, 0 = off;
+  each mate at least `PJALIGN_ALIGN_SUM_MIN`) is aligned as well, with one chain
+  (`PJALIGN_ALIGN_LO_CHAINS`, 1): mates with a few sequencing errors in a repeat-rich stretch, where
+  each error costs up to 31 target 31-mers. Not aligned 86 -> 74; wrong, wrong with MAPQ < 20 and
+  reads from elsewhere unchanged (1, 38, 5). Both together about 4-8 % more CPU.
+
 - Whole-genome check: when no place at all was found (every minimizer of both mates over the copy
   limit, a young L1), one more tier with all minimizers of the index (`PJALIGN_G_BLIND`, 20000,
   0 = off). Reads from elsewhere with MAPQ < 20 7 -> 5.
