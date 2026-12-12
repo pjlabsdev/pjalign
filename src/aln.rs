@@ -309,11 +309,16 @@ pub struct Index {
     group: Vec<u32>,
 }
 
+static SMALL_INDEX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_INDEX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 18));
+
 impl Index {
     pub fn new(names: Vec<String>, seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
         use rayon::prelude::*;
         let tq = std::time::Instant::now();
-        let seqs: Vec<Vec<u8>> = seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect();
+        // a small index (the window of a mate rescue) is built in the calling thread: splitting it
+        // costs more than it saves
+        let small = seqs.iter().map(|s| s.len()).sum::<usize>() < *SMALL_INDEX;
+        let seqs: Vec<Vec<u8>> = if small { seqs.into_iter().map(|s| s.to_ascii_uppercase()).collect() } else { seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect() };
         // all k-mers as (hash, sequence, position), sorted by hash: the hash is a bijection of the
         // k-mer, so equal k-mers stay together with their positions in (sequence, position) order as
         // before, and the runs come in the order of their home slots in the table
@@ -331,30 +336,34 @@ impl Index {
                 a += P;
             }
         }
-        let parts: Vec<Vec<(u64, u32, u32)>> = pieces
-            .par_iter()
-            .map(|&(si, a, b)| {
-                let mut v = Vec::with_capacity(b - a);
-                kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
-                v
-            })
-            .collect();
+        let piece = |&(si, a, b): &(usize, usize, usize)| {
+            let mut v = Vec::with_capacity(b - a);
+            kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
+            v
+        };
+        let parts: Vec<Vec<(u64, u32, u32)>> = if small { pieces.iter().map(piece).collect() } else { pieces.par_iter().map(piece).collect() };
         let mut all: Vec<(u64, u32, u32)> = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
         for p in parts {
             all.extend(p);
         }
         let t1 = tq.elapsed().as_secs_f64();
-        all.par_sort_unstable();
+        if small {
+            all.sort_unstable();
+        } else {
+            all.par_sort_unstable();
+        }
         let t2 = tq.elapsed().as_secs_f64();
-        let pos: Vec<(u32, u32)> = all.par_iter().map(|x| (x.1, x.2)).collect();
-        let starts: Vec<u32> = (0..all.len()).into_par_iter().filter(|&i| i == 0 || all[i].0 != all[i - 1].0).map(|i| i as u32).collect();
+        let pos: Vec<(u32, u32)> = if small { all.iter().map(|x| (x.1, x.2)).collect() } else { all.par_iter().map(|x| (x.1, x.2)).collect() };
+        let is_start = |&i: &usize| i == 0 || all[i].0 != all[i - 1].0;
+        let starts: Vec<u32> = if small { (0..all.len()).filter(is_start).map(|i| i as u32).collect() } else { (0..all.len()).into_par_iter().filter(is_start).map(|i| i as u32).collect() };
         let mut map = KTable::with_capacity(starts.len());
         // inserted in home-slot order, linear probing puts run r at max(home, slot of run r-1 + 1):
         // slot r = r + max over j <= r of (home j - j), a prefix maximum computed in parallel
         let nr = starts.len();
         let home = |r: usize| (all[starts[r] as usize].0 >> map.shift) as i64;
         const CH: usize = 1 << 16;
-        let cmax: Vec<i64> = (0..nr.div_ceil(CH)).into_par_iter().map(|c| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN)).collect();
+        let cm = |c: usize| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN);
+        let cmax: Vec<i64> = if small { (0..nr.div_ceil(CH)).map(cm).collect() } else { (0..nr.div_ceil(CH)).into_par_iter().map(cm).collect() };
         let mut carry = Vec::with_capacity(cmax.len());
         let mut m = i64::MIN;
         for &x in &cmax {
@@ -362,9 +371,7 @@ impl Index {
             m = m.max(x);
         }
         let size = map.slots.len();
-        let placed: Vec<Vec<(usize, u64, u32, u32)>> = (0..cmax.len())
-            .into_par_iter()
-            .map(|c| {
+        let place = |c: usize| {
                 let mut m = carry[c];
                 let mut wrap = vec![];
                 let mut out = Vec::with_capacity(CH);
@@ -382,8 +389,8 @@ impl Index {
                 }
                 out.extend(wrap);
                 out
-            })
-            .collect();
+            };
+        let placed: Vec<Vec<(usize, u64, u32, u32)>> = if small { (0..cmax.len()).map(place).collect() } else { (0..cmax.len()).into_par_iter().map(place).collect() };
         let t3 = tq.elapsed().as_secs_f64();
         {
             // distinct slots per run: written in parallel through slices split at chunk borders
@@ -398,11 +405,16 @@ impl Index {
                 base = last.0 + 1;
                 rest = b;
             }
-            jobs.into_par_iter().for_each(|(sl, b0, items)| {
+            let fill = |(sl, b0, items): (&mut [(u64, u32, u32)], usize, &[(usize, u64, u32, u32)])| {
                 for &(at, k, st, n) in items {
                     sl[at - b0] = (k, st, n);
                 }
-            });
+            };
+            if small {
+                jobs.into_iter().for_each(fill);
+            } else {
+                jobs.into_par_iter().for_each(fill);
+            }
         }
         // runs past the end of the table wrap around to its start, as the probing does
         for p in &placed {
@@ -556,7 +568,8 @@ impl Index {
                         b += 1;
                     }
                     let s = ps[a].0;
-                    if b - a <= self.opts.max_occ_seq && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
+                    let only = ONLY_SEQS.get();
+                    if b - a <= self.opts.max_occ_seq && (only == 0 || (s as usize) < only) && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
                         let mut x = bid[s as usize];
                         if x == u32::MAX {
                             x = bl.len() as u32;
@@ -1289,6 +1302,35 @@ thread_local! {
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+/// the per-thread switches of one read pair (OCC_OVERRIDE, OCC_CAP, ALIGN_CAP, CAP_TARGETS,
+/// OCC_DROPPED, ONLY_SEQS). Building a small index (mate rescue) runs rayon jobs, and while it waits the thread
+/// can take up another read pair: that pair starts from the defaults and gives the switches back as
+/// it found them, so neither pair sees the other's (else the output depended on the threads)
+#[derive(Clone, Copy)]
+pub struct PairState(usize, usize, usize, usize, bool, usize);
+
+impl PairState {
+    /// the current switches, then the defaults for a new pair
+    pub fn enter() -> PairState {
+        let s = PairState(OCC_OVERRIDE.get(), OCC_CAP.get(), ALIGN_CAP.get(), CAP_TARGETS.get(), OCC_DROPPED.get(), ONLY_SEQS.get());
+        ONLY_SEQS.set(0);
+        OCC_OVERRIDE.set(0);
+        OCC_CAP.set(0);
+        ALIGN_CAP.set(0);
+        CAP_TARGETS.set(usize::MAX);
+        OCC_DROPPED.set(false);
+        s
+    }
+    pub fn leave(self) {
+        OCC_OVERRIDE.set(self.0);
+        OCC_CAP.set(self.1);
+        ALIGN_CAP.set(self.2);
+        CAP_TARGETS.set(self.3);
+        OCC_DROPPED.set(self.4);
+        ONLY_SEQS.set(self.5);
+    }
+}
+
 /// 0.5 * log2(d) for the gap cost of chaining (the same values, without the log in the inner loop)
 static HALF_LOG2: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=5000).map(|d| 0.5 * (d as f32).log2()).collect());
 static NO_MEMO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_NOMEMO", "").is_ok_and(|v| v == "1"));
@@ -1645,6 +1687,11 @@ thread_local! {
 }
 
 thread_local! {
+    /// when > 0: only sequences below this index are chained (the targets of a panel)
+    pub static ONLY_SEQS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
     /// tests: the row-wise extension, to compare the anti-diagonal one with
     pub(crate) static FORCE_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1656,6 +1703,10 @@ static EXT_AD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::sw
 fn dp_ext_ad(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
+        if fits16(n, m, sc) {
+            // SAFETY: the CPU has AVX2
+            return unsafe { dp_ext_ad16_avx2(q, r, sc, n, m, full, w, ext) };
+        }
         // SAFETY: the CPU has AVX2
         return unsafe { dp_ext_ad_avx2(q, r, sc, n, m, full, w, ext) };
     }
@@ -1995,6 +2046,357 @@ fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool
     bf.tlo = tlo;
     bf.ops = ops;
     AD_BUF.with(|c| c.set(bf));
+    (score, bi, bj, out)
+}
+
+/// the 16-bit copy of the anti-diagonal extension: twice the cells per instruction. Exact while
+/// every value stays far from the 16-bit limits and every value derived from "minus infinity" stays
+/// below every real one (see `fits16`); `dp_ext_ad` uses it only then
+const N16: i16 = -16384;
+
+#[derive(Default)]
+struct AdBuf16 {
+    rlo: Vec<usize>,
+    rhi: Vec<usize>,
+    rrev: Vec<u8>,
+    h0: Vec<i16>,
+    h1: Vec<i16>,
+    h2: Vec<i16>,
+    ea: Vec<i16>,
+    eb: Vec<i16>,
+    fa_p: Vec<i16>,
+    fb_p: Vec<i16>,
+    fa_c: Vec<i16>,
+    fb_c: Vec<i16>,
+    rmax: Vec<i32>,
+    rarg: Vec<usize>,
+    tb: Vec<u8>,
+    toff: Vec<usize>,
+    tlo: Vec<usize>,
+    ops: Vec<(u8, u32)>,
+}
+
+thread_local! {
+    static AD_BUF16: std::cell::Cell<AdBuf16> = std::cell::Cell::new(AdBuf16::default());
+}
+
+static EXT16: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EXT16", "").map_or(true, |v| v != "0"));
+
+/// whether the 16-bit extension is exact for these lengths and costs
+fn fits16(n: usize, m: usize, sc: &Score) -> bool {
+    // N16 minus a gap open per step stays above the 16-bit minimum; N16 plus a match per step stays
+    // below the lowest real value (mismatches or gap extensions all the way, one gap open)
+    let l = (n + m + 2) as i64;
+    let open = (sc.q + sc.e).max(sc.q2 + sc.e2).max(sc.b) as i64;
+    let step = sc.b.max(sc.e).max(sc.e2) as i64;
+    *EXT16 && l * open < 16000 && l * (sc.a as i64 + step) + open < 16000
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dp_ext_ad16_avx2(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
+    dp_ext_ad_impl16(q, r, sc, n, m, full, w, ext)
+}
+
+#[inline(always)]
+fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
+    // rows that exist and their band, as in dp_in
+    let nrow = if ext { n.min(m + w as usize) } else { n };
+    let mut bf = AD_BUF16.with(|c| c.take());
+    let mut rlo = std::mem::take(&mut bf.rlo);
+    let mut rhi = std::mem::take(&mut bf.rhi);
+    rlo.clear();
+    rhi.clear();
+    for i in 0..=nrow {
+        if full {
+            rlo.push(0);
+            rhi.push(m);
+            continue;
+        }
+        let c = if ext { i as i64 } else { (i as i64 * m as i64) / n.max(1) as i64 };
+        rlo.push((c - w).max(0) as usize);
+        rhi.push(((c + w).min(m as i64)) as usize);
+    }
+    let row_hi = |i: usize| rhi[i];
+    // the rows of anti-diagonal t are those with i + lo(i) <= t <= i + hi(i); both bounds grow with t
+    let (mut pa, mut pb) = (0usize, 0usize);
+    let (oe1, oe2, e_1, e_2) = ((sc.q + sc.e) as i16, (sc.q2 + sc.e2) as i16, sc.e as i16, sc.e2 as i16);
+    let (sa, sb) = (sc.a as i16, -sc.b as i16);
+    let mut rrev = std::mem::take(&mut bf.rrev);
+    rrev.clear();
+    rrev.extend(r.iter().rev().copied());
+    // arrays indexed by i + 1 (index 0 is the neighbour of row 0)
+    let sz = nrow + 3;
+    let mut h0 = std::mem::take(&mut bf.h0);
+    h0.clear();
+    h0.resize(sz, N16);
+    let mut h1 = std::mem::take(&mut bf.h1);
+    h1.clear();
+    h1.resize(sz, N16);
+    let mut h2 = std::mem::take(&mut bf.h2);
+    h2.clear();
+    h2.resize(sz, N16);
+    let mut ea = std::mem::take(&mut bf.ea);
+    ea.clear();
+    ea.resize(sz, N16);
+    let mut eb = std::mem::take(&mut bf.eb);
+    eb.clear();
+    eb.resize(sz, N16);
+    let mut fa_p = std::mem::take(&mut bf.fa_p);
+    fa_p.clear();
+    fa_p.resize(sz, N16);
+    let mut fb_p = std::mem::take(&mut bf.fb_p);
+    fb_p.clear();
+    fb_p.resize(sz, N16);
+    let mut fa_c = std::mem::take(&mut bf.fa_c);
+    fa_c.clear();
+    fa_c.resize(sz, N16);
+    let mut fb_c = std::mem::take(&mut bf.fb_c);
+    fb_c.clear();
+    fb_c.resize(sz, N16);
+    // per row: best h and its first column
+    let mut rmax = std::mem::take(&mut bf.rmax);
+    rmax.clear();
+    rmax.resize(nrow + 1, NEG);
+    let mut rarg = std::mem::take(&mut bf.rarg);
+    rarg.clear();
+    rarg.resize(nrow + 1, 0);
+    let mut tb = std::mem::take(&mut bf.tb);
+    tb.clear();
+    let mut toff = std::mem::take(&mut bf.toff);
+    toff.clear();
+    let mut tlo = std::mem::take(&mut bf.tlo);
+    tlo.clear();
+    let (mut best, mut bi, mut bj) = (0i32, 0usize, 0usize);
+    let mut rbest = 0i32;
+    let mut next_row = 0usize; // first row not yet summarised
+    let mut stop = false;
+    let tmax = nrow + m;
+    for t in 0..=tmax {
+        while pa <= nrow && pa + rhi[pa] < t {
+            pa += 1;
+        }
+        while pb < nrow && pb + 1 + rlo[pb + 1] <= t {
+            pb += 1;
+        }
+        let (ilo, ihi) = (pa, pb);
+        toff.push(tb.len());
+        tlo.push(ilo);
+        if ilo <= ihi {
+            let base = tb.len();
+            tb.resize(base + ihi - ilo + 1, 0);
+            // cells with i >= 1 and j >= 1: one vectorisable loop
+            let vlo = ilo.max(1);
+            let vhi = ihi.min(t.saturating_sub(1));
+            if vlo <= vhi && t >= 2 {
+                let len = vhi - vlo + 1;
+                let k0 = m + vlo - t; // r[t - i - 1] = rrev[m - t + i]
+                let qs = &q[vlo - 1..vhi];
+                let rs = &rrev[k0..k0 + len];
+                // index i + 1 in the arrays; neighbours: up (i - 1) and diagonal (i - 1) at index i
+                let hd = &h0[vlo..vlo + len];
+                let hu = &h1[vlo..vlo + len];
+                let hl = &h1[vlo + 1..vlo + 1 + len];
+                let fap = &fa_p[vlo..vlo + len];
+                let fbp = &fb_p[vlo..vlo + len];
+                let ear = &mut ea[vlo + 1..vlo + 1 + len];
+                let ebr = &mut eb[vlo + 1..vlo + 1 + len];
+                let fac = &mut fa_c[vlo + 1..vlo + 1 + len];
+                let fbc = &mut fb_c[vlo + 1..vlo + 1 + len];
+                let ho = &mut h2[vlo + 1..vlo + 1 + len];
+                let tbo = &mut tb[base + vlo - ilo..base + vlo - ilo + len];
+                for x in 0..len {
+                    let (o1, x1) = (hu[x] - oe1, fap[x] - e_1);
+                    let (o2, x2) = (hu[x] - oe2, fbp[x] - e_2);
+                    let mut tt = ((x1 > o1) as u8) << 5 | ((x2 > o2) as u8) << 6;
+                    let (nf1, nf2) = (o1.max(x1), o2.max(x2));
+                    let (p1, y1) = (hl[x] - oe1, ear[x] - e_1);
+                    let (p2, y2) = (hl[x] - oe2, ebr[x] - e_2);
+                    tt |= ((y1 > p1) as u8) << 3 | ((y2 > p2) as u8) << 4;
+                    let (e1, e2) = (p1.max(y1), p2.max(y2));
+                    let (a, b) = (qs[x], rs[x]);
+                    let sv = if a == b'N' || b == b'N' { -1 } else if a == b { sa } else { sb };
+                    let mut h = hd[x] + sv;
+                    let mut src = 0u8;
+                    if e1 > h { h = e1; src = 1; }
+                    if e2 > h { h = e2; src = 2; }
+                    if nf1 > h { h = nf1; src = 3; }
+                    if nf2 > h { h = nf2; src = 4; }
+                    ear[x] = e1;
+                    ebr[x] = e2;
+                    fac[x] = nf1;
+                    fbc[x] = nf2;
+                    ho[x] = h;
+                    tbo[x] = tt | src;
+                }
+                let rm = &mut rmax[vlo..=vhi];
+                let ra = &mut rarg[vlo..=vhi];
+                for x in 0..len {
+                    if ho[x] as i32 > rm[x] {
+                        rm[x] = ho[x] as i32;
+                        ra[x] = t - vlo - x;
+                    }
+                }
+            }
+            // row 0 (i = 0, j = t) and column 0 (j = 0, i = t), as in the row-wise code
+            if ilo == 0 {
+                let j = t;
+                let (mut tt, h, e1, e2);
+                if j == 0 {
+                    h = 0;
+                    tt = 7u8;
+                    e1 = N16;
+                    e2 = N16;
+                } else {
+                    let hl = h1[1];
+                    let (o1, x1) = (hl - oe1, ea[1] - e_1);
+                    let (o2, x2) = (hl - oe2, eb[1] - e_2);
+                    tt = ((x1 > o1) as u8) << 3 | ((x2 > o2) as u8) << 4;
+                    e1 = o1.max(x1);
+                    e2 = o2.max(x2);
+                    let mut hh = N16;
+                    let mut src = 0u8;
+                    if e1 > hh { hh = e1; src = 1; }
+                    if e2 > hh { hh = e2; src = 2; }
+                    tt |= src;
+                    h = hh;
+                }
+                ea[1] = e1;
+                eb[1] = e2;
+                fa_c[1] = N16;
+                fb_c[1] = N16;
+                h2[1] = h;
+                tb[base] = tt;
+                if h as i32 > rmax[0] {
+                    rmax[0] = h as i32;
+                    rarg[0] = j;
+                }
+            }
+            if t >= 1 && ihi == t && t <= nrow {
+                let i = t;
+                let hprev = h1[i];
+                let (o1, x1) = (hprev - oe1, fa_p[i] - e_1);
+                let (o2, x2) = (hprev - oe2, fb_p[i] - e_2);
+                let mut tt = ((x1 > o1) as u8) << 5 | ((x2 > o2) as u8) << 6;
+                let (nf1, nf2) = (o1.max(x1), o2.max(x2));
+                let mut h = N16;
+                let mut src = 0u8;
+                // horizontal gaps do not exist in column 0; the diagonal neither
+                if N16 > h { h = N16; }
+                if nf1 > h { h = nf1; src = 3; }
+                if nf2 > h { h = nf2; src = 4; }
+                tt |= src;
+                ea[i + 1] = N16;
+                eb[i + 1] = N16;
+                fa_c[i + 1] = nf1;
+                fb_c[i + 1] = nf2;
+                h2[i + 1] = h;
+                tb[base + i - ilo] = tt;
+                if h as i32 > rmax[i] {
+                    rmax[i] = h as i32;
+                    rarg[i] = 0;
+                }
+            }
+            // the cell before this anti-diagonal's start is read by the next two as a neighbour outside the band
+            h2[ilo] = N16;
+            fa_c[ilo] = N16;
+            fb_c[ilo] = N16;
+        }
+        std::mem::swap(&mut h0, &mut h1);
+        std::mem::swap(&mut h1, &mut h2);
+        std::mem::swap(&mut fa_p, &mut fa_c);
+        std::mem::swap(&mut fb_p, &mut fb_c);
+        if !ext {
+            continue;
+        }
+        // rows whose last cell lies on this anti-diagonal are complete: the row-wise scan's bookkeeping
+        while next_row <= nrow && next_row + row_hi(next_row) <= t {
+            let i = next_row;
+            let hb = if i == n { rmax[i] + sc.end_bonus } else { rmax[i] };
+            // brca12: reaching the end must beat clipping (as minimap2 ksw2: mqe + end_bonus > max); a tie clips
+            if hb > best {
+                best = hb;
+                bi = i;
+                bj = rarg[i];
+            }
+            rbest = rbest.max(rmax[i]);
+            next_row += 1;
+            if rmax[i] < best - sc.zdrop {
+                stop = true;
+                break;
+            }
+        }
+        if stop || next_row > nrow {
+            break;
+        }
+    }
+    let score = if ext {
+        (if bi == n { best - sc.end_bonus } else { best }).max(rbest)
+    } else {
+        // the last anti-diagonal holds only (n, m); its H ended in h1 after the swaps
+        bi = n;
+        bj = m;
+        h1[n + 1] as i32
+    };
+    // traceback over the anti-diagonal layout
+    let mut ops = std::mem::take(&mut bf.ops);
+    ops.clear();
+    let (mut i, mut j) = (bi, bj);
+    let mut state = 0u8;
+    while i > 0 || j > 0 {
+        let tt = tb[toff[i + j] + i - tlo[i + j]];
+        match state {
+            0 => {
+                let src = tt & 7;
+                if src == 0 {
+                    let op = if q[i - 1] == r[j - 1] { b'=' } else { b'X' };
+                    ops.push((op, 1));
+                    i -= 1;
+                    j -= 1;
+                } else if src == 7 {
+                    break;
+                } else {
+                    state = src;
+                }
+            }
+            1 | 2 => {
+                ops.push((b'D', 1));
+                let extd = tt & (1 << (state + 2)) != 0;
+                j -= 1;
+                if !extd { state = 0; }
+            }
+            _ => {
+                ops.push((b'I', 1));
+                let extd = tt & (1 << (state + 2)) != 0;
+                i -= 1;
+                if !extd { state = 0; }
+            }
+        }
+    }
+    ops.reverse();
+    let mut out: Vec<(u8, u32)> = vec![];
+    for &(op, l) in ops.iter() {
+        push(&mut out, op, l);
+    }
+    bf.rlo = rlo;
+    bf.rhi = rhi;
+    bf.rrev = rrev;
+    bf.h0 = h0;
+    bf.h1 = h1;
+    bf.h2 = h2;
+    bf.ea = ea;
+    bf.eb = eb;
+    bf.fa_p = fa_p;
+    bf.fb_p = fb_p;
+    bf.fa_c = fa_c;
+    bf.fb_c = fb_c;
+    bf.rmax = rmax;
+    bf.rarg = rarg;
+    bf.tb = tb;
+    bf.toff = toff;
+    bf.tlo = tlo;
+    bf.ops = ops;
+    AD_BUF16.with(|c| c.set(bf));
     (score, bi, bj, out)
 }
 
