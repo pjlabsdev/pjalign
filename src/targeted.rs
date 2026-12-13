@@ -556,7 +556,9 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
     // up to three cache misses in a filter of 2 GB)
     let qu = q.to_ascii_uppercase();
     let mut ks: Vec<u64> = Vec::with_capacity(q.len());
+    let mut npos = 0u32;
     long_kmers(&qu, *EK, |_, k| {
+        npos += 1;
         if !own.contains(&k) {
             ks.push(k);
         }
@@ -565,8 +567,10 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
     for &k in ks.iter().take(AHEAD) {
         bloom_hashes(k).iter().for_each(|&i| prefetch_word(b, i >> 6));
     }
+    let mut stop = ks.len();
     for (j, &k) in ks.iter().enumerate() {
         if miss * 100 > all * (100 - *ELSEWHERE_PCT) {
+            stop = j;
             break;
         }
         if let Some(&f) = ks.get(j + AHEAD) {
@@ -583,7 +587,23 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
     // a read with sequencing errors of its own: the 61-mers over its errors are nowhere, so the share
     // test fails; it still comes from elsewhere when clearly more of its 61-mers occur outside the
     // panel than at its place here
-    if !r && *ELSEWHERE_MARGIN > 0 {
+    if !r && *ELSEWHERE_MARGIN > 0 && *MARGIN_REUSE {
+        // the 61-mers not at the place are ks in read order, the first `stop` of them looked up
+        // above: only the rest is looked up, again fetched ahead
+        let here = npos - ks.len() as u32;
+        let mut there = hit;
+        let rest = &ks[stop..];
+        for &k in rest.iter().take(AHEAD) {
+            bloom_hashes(k).iter().for_each(|&i| prefetch_word(b, i >> 6));
+        }
+        for (j, &k) in rest.iter().enumerate() {
+            if let Some(&f) = rest.get(j + AHEAD) {
+                bloom_hashes(f).iter().for_each(|&i| prefetch_word(b, i >> 6));
+            }
+            there += bloom_has(b, k) as u32;
+        }
+        r = there >= *ELSEWHERE_MIN2 && there >= here + *ELSEWHERE_MARGIN;
+    } else if !r && *ELSEWHERE_MARGIN > 0 {
         let (mut here, mut there) = (0u32, 0u32);
         long_kmers(&qu, *EK, |_, k| {
             if own.contains(&k) {
@@ -599,6 +619,7 @@ fn from_elsewhere(idx: &aln::Index, p: &aln::Hit, q: &[u8]) -> bool {
     }
     r
 }
+static MARGIN_REUSE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MARGIN_REUSE", "").map_or(true, |v| v != "0"));
 static ELSEWHERE_PCT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ELSEWHERE_PCT", "").ok().and_then(|v| v.parse().ok()).unwrap_or(95));
 /// length of the k-mers for the test against the rest of the genome: 61 (two 31-mers): a sequencing
 /// error inside a repeat (Alu) gives 31-mers that some other copy of the repeat has, rarely 61-mers

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Test against the genome outside the panel: the fallback count (more 61-mers elsewhere than at the
+  place) reuses the lookups of the share test and looks up only the rest, fetched ahead
+  (`PJALIGN_MARGIN_REUSE`, 0 = second pass over all 61-mers without prefetch). Same output.
+
 - Extension of read ends: each anti-diagonal is computed in whole blocks of 16 cells (the cells past
   its end go into padding and are set back afterwards), so the loop runs fully in vector registers
   without a scalar remainder (`PJALIGN_EXT_CHUNK`, 0 = old loop). Same cells and output; time in
