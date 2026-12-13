@@ -1652,16 +1652,21 @@ pub struct Counts {
 
 /// Align all pairs of R1/R2 (batches read in a thread, screened and aligned in parallel); returns
 /// the records in input order of the pairs, and the counts. `progress` sees the pairs read so far.
+static FQ_REUSE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FQ_REUSE", "").map_or(true, |v| v != "0"));
+
 pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u64)) -> io::Result<(Vec<Rec>, Counts)> {
     if !crate::switch("PJALIGN_DP_SMALL", "").is_ok_and(|v| v == "1") {
         aln::DP_SMALL_ON.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<Fq>, Vec<Fq>)>(4);
+    // batches whose pairs are done come back to the reader, which fills their records again
+    let (back_tx, back_rx) = std::sync::mpsc::sync_channel::<(Vec<Fq>, Vec<Fq>)>(16);
     let (p1, p2) = (r1.to_string(), r2.to_string());
     let reader = std::thread::spawn(move || -> io::Result<u64> {
         let mut src = crate::fastq::PairedFq::new(&p1, &p2);
         loop {
-            let (b1, b2) = src.batch(200_000)?;
+            let (mut b1, mut b2) = if *FQ_REUSE { back_rx.try_recv().unwrap_or_default() } else { Default::default() };
+            src.batch_into(200_000, &mut b1, &mut b2)?;
             if b1.is_empty() {
                 break;
             }
@@ -1737,7 +1742,11 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
             }
         }
         progress(c.pairs);
+        if *FQ_REUSE {
+            let _ = back_tx.try_send((b1, b2));
+        }
     }
+    drop(back_tx);
     reader.join().map_err(|_| io::Error::other("FASTQ reader failed"))??;
     Ok((recs, c))
 }

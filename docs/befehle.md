@@ -84,6 +84,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_EMPTY_ONLY=0` / `PJALIGN_EMPTY_CANDS=n` | second try: chain decoys as well; places per side in its whole-genome check (16) |
 | `PJALIGN_BLOOM_BLOCK=0` | 61-mer filter of the genome outside the panel with three cache lines per lookup (old cache .bloom61) instead of one block (.bloom61b) |
 | `PJALIGN_SCREEN_SKIP=n` | read filter looks at every n-th 31-mer (16) first and leaves out reads without a target bit there (1 = off) |
+| `PJALIGN_FQ_REUSE=0` | new FASTQ records for every batch (old; default refills the records of finished batches, same result) |
 | `PJALIGN_MARGIN_REUSE=0` | genome-outside test: second pass over all 61-mers for the fallback count (old; same result) |
 | `PJALIGN_EXT_CHUNK=0` | extension loop over the exact anti-diagonal length (old; default whole blocks of 16 cells, same result) |
 | `PJALIGN_DP_SMALL=1` | keep the memo of small alignments in panel mode (off by default there; same result) |

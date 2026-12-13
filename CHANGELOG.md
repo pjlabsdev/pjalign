@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- FASTQ input: batches whose pairs are done go back to the reader, which fills their records again
+  in place (`PJALIGN_FQ_REUSE`, 0 = new records for every batch). Three allocations per read and
+  their frees across threads are gone; same output, hard set wall 42 -> 38 s, CPU about 5 % less
+  (memory +130 MB).
+
 - Test against the genome outside the panel: the fallback count (more 61-mers elsewhere than at the
   place) reuses the lookups of the share test and looks up only the rest, fetched ahead
   (`PJALIGN_MARGIN_REUSE`, 0 = second pass over all 61-mers without prefetch). Same output.
