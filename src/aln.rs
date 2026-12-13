@@ -2098,6 +2098,7 @@ const N16: i16 = -16384;
 
 #[derive(Default)]
 struct AdBuf16 {
+    qpad: Vec<u8>,
     rlo: Vec<usize>,
     rhi: Vec<usize>,
     rrev: Vec<u8>,
@@ -2122,6 +2123,8 @@ thread_local! {
     static AD_BUF16: std::cell::Cell<AdBuf16> = std::cell::Cell::new(AdBuf16::default());
 }
 
+const PAD16: usize = 32;
+static EXT_CHUNK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EXT_CHUNK", "").map_or(true, |v| v != "0"));
 static EXT16: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EXT16", "").map_or(true, |v| v != "0"));
 
 /// whether the 16-bit extension is exact for these lengths and costs
@@ -2167,42 +2170,47 @@ fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bo
     let mut rrev = std::mem::take(&mut bf.rrev);
     rrev.clear();
     rrev.extend(r.iter().rev().copied());
+    rrev.extend_from_slice(&[b'N'; PAD16]);
+    let mut qpad = std::mem::take(&mut bf.qpad);
+    qpad.clear();
+    qpad.extend_from_slice(q);
+    qpad.extend_from_slice(&[b'N'; PAD16]);
     // arrays indexed by i + 1 (index 0 is the neighbour of row 0)
     let sz = nrow + 3;
     let mut h0 = std::mem::take(&mut bf.h0);
     h0.clear();
-    h0.resize(sz, N16);
+    h0.resize(sz + PAD16, N16);
     let mut h1 = std::mem::take(&mut bf.h1);
     h1.clear();
-    h1.resize(sz, N16);
+    h1.resize(sz + PAD16, N16);
     let mut h2 = std::mem::take(&mut bf.h2);
     h2.clear();
-    h2.resize(sz, N16);
+    h2.resize(sz + PAD16, N16);
     let mut ea = std::mem::take(&mut bf.ea);
     ea.clear();
-    ea.resize(sz, N16);
+    ea.resize(sz + PAD16, N16);
     let mut eb = std::mem::take(&mut bf.eb);
     eb.clear();
-    eb.resize(sz, N16);
+    eb.resize(sz + PAD16, N16);
     let mut fa_p = std::mem::take(&mut bf.fa_p);
     fa_p.clear();
-    fa_p.resize(sz, N16);
+    fa_p.resize(sz + PAD16, N16);
     let mut fb_p = std::mem::take(&mut bf.fb_p);
     fb_p.clear();
-    fb_p.resize(sz, N16);
+    fb_p.resize(sz + PAD16, N16);
     let mut fa_c = std::mem::take(&mut bf.fa_c);
     fa_c.clear();
-    fa_c.resize(sz, N16);
+    fa_c.resize(sz + PAD16, N16);
     let mut fb_c = std::mem::take(&mut bf.fb_c);
     fb_c.clear();
-    fb_c.resize(sz, N16);
+    fb_c.resize(sz + PAD16, N16);
     // per row: best h and its first column
     let mut rmax = std::mem::take(&mut bf.rmax);
     rmax.clear();
-    rmax.resize(nrow + 1, NEG);
+    rmax.resize(nrow + 1 + PAD16, NEG);
     let mut rarg = std::mem::take(&mut bf.rarg);
     rarg.clear();
-    rarg.resize(nrow + 1, 0);
+    rarg.resize(nrow + 1 + PAD16, 0);
     let mut tb = std::mem::take(&mut bf.tb);
     tb.clear();
     let mut toff = std::mem::take(&mut bf.toff);
@@ -2233,6 +2241,63 @@ fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bo
             if vlo <= vhi && t >= 2 {
                 let len = vhi - vlo + 1;
                 let k0 = m + vlo - t; // r[t - i - 1] = rrev[m - t + i]
+                if *EXT_CHUNK {
+                    // whole blocks of 16 cells, so the loop has no scalar remainder: the cells past the
+                    // end of the anti-diagonal are computed into the padding and then set back to the
+                    // value outside the band, which they held before
+                    let len16 = len.div_ceil(16) * 16;
+                    tb.resize((base + vlo - ilo + len16).max(base + ihi - ilo + 1), 0);
+                    for c in (0..len16).step_by(16) {
+                        let at = vlo + c;
+                        let qs: &[u8; 16] = qpad[at - 1..at + 15].try_into().unwrap();
+                        let rs: &[u8; 16] = rrev[k0 + c..k0 + c + 16].try_into().unwrap();
+                        let hd: [i16; 16] = h0[at..at + 16].try_into().unwrap();
+                        let hu: [i16; 16] = h1[at..at + 16].try_into().unwrap();
+                        let hl: [i16; 16] = h1[at + 1..at + 17].try_into().unwrap();
+                        let fap: [i16; 16] = fa_p[at..at + 16].try_into().unwrap();
+                        let fbp: [i16; 16] = fb_p[at..at + 16].try_into().unwrap();
+                        let ear: &mut [i16; 16] = (&mut ea[at + 1..at + 17]).try_into().unwrap();
+                        let ebr: &mut [i16; 16] = (&mut eb[at + 1..at + 17]).try_into().unwrap();
+                        let mut nf1v = [0i16; 16];
+                        let mut nf2v = [0i16; 16];
+                        let mut hov = [0i16; 16];
+                        let mut tbv = [0u8; 16];
+                        for x in 0..16 {
+                            let (o1, x1) = (hu[x] - oe1, fap[x] - e_1);
+                            let (o2, x2) = (hu[x] - oe2, fbp[x] - e_2);
+                            let mut tt = ((x1 > o1) as u8) << 5 | ((x2 > o2) as u8) << 6;
+                            let (nf1, nf2) = (o1.max(x1), o2.max(x2));
+                            let (p1, y1) = (hl[x] - oe1, ear[x] - e_1);
+                            let (p2, y2) = (hl[x] - oe2, ebr[x] - e_2);
+                            tt |= ((y1 > p1) as u8) << 3 | ((y2 > p2) as u8) << 4;
+                            let (e1, e2) = (p1.max(y1), p2.max(y2));
+                            let (a, b) = (qs[x], rs[x]);
+                            let sv = if a == b'N' || b == b'N' { -1 } else if a == b { sa } else { sb };
+                            let mut h = hd[x] + sv;
+                            let mut src = 0u8;
+                            if e1 > h { h = e1; src = 1; }
+                            if e2 > h { h = e2; src = 2; }
+                            if nf1 > h { h = nf1; src = 3; }
+                            if nf2 > h { h = nf2; src = 4; }
+                            ear[x] = e1;
+                            ebr[x] = e2;
+                            nf1v[x] = nf1;
+                            nf2v[x] = nf2;
+                            hov[x] = h;
+                            tbv[x] = tt | src;
+                        }
+                        fa_c[at + 1..at + 17].copy_from_slice(&nf1v);
+                        fb_c[at + 1..at + 17].copy_from_slice(&nf2v);
+                        h2[at + 1..at + 17].copy_from_slice(&hov);
+                        let tbo = base + at - ilo;
+                        tb[tbo..tbo + 16].copy_from_slice(&tbv);
+                    }
+                    let (e0, e1) = (vlo + 1 + len, vlo + 1 + len16);
+                    for v in [&mut ea, &mut eb, &mut fa_c, &mut fb_c, &mut h2] {
+                        v[e0..e1].fill(N16);
+                    }
+                    tb.truncate(base + ihi - ilo + 1);
+                } else {
                 let qs = &q[vlo - 1..vhi];
                 let rs = &rrev[k0..k0 + len];
                 // index i + 1 in the arrays; neighbours: up (i - 1) and diagonal (i - 1) at index i
@@ -2271,6 +2336,9 @@ fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bo
                     ho[x] = h;
                     tbo[x] = tt | src;
                 }
+                }
+                let ho = &h2[vlo + 1..vlo + 1 + len];
+                {
                 let rm = &mut rmax[vlo..=vhi];
                 let ra = &mut rarg[vlo..=vhi];
                 for x in 0..len {
@@ -2278,6 +2346,7 @@ fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bo
                         rm[x] = ho[x] as i32;
                         ra[x] = t - vlo - x;
                     }
+                }
                 }
             }
             // row 0 (i = 0, j = t) and column 0 (j = 0, i = t), as in the row-wise code
@@ -2438,6 +2507,7 @@ fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bo
     bf.toff = toff;
     bf.tlo = tlo;
     bf.ops = ops;
+    bf.qpad = qpad;
     AD_BUF16.with(|c| c.set(bf));
     (score, bi, bj, out)
 }

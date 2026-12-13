@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Extension of read ends: each anti-diagonal is computed in whole blocks of 16 cells (the cells past
+  its end go into padding and are set back afterwards), so the loop runs fully in vector registers
+  without a scalar remainder (`PJALIGN_EXT_CHUNK`, 0 = old loop). Same cells and output; time in
+  the extension on the hard set 28.2 -> 22.9 s.
+
 - Panel mode no longer keeps the per-thread memo of small alignments (`PJALIGN_DP_SMALL=1` keeps
   it): reads rarely repeat an alignment, and hashing both sequences cost more than it saved. Same
   output, about 2 % less CPU.
