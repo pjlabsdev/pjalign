@@ -84,6 +84,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_EMPTY_ONLY=0` / `PJALIGN_EMPTY_CANDS=n` | second try: chain decoys as well; places per side in its whole-genome check (16) |
 | `PJALIGN_BLOOM_BLOCK=0` | 61-mer filter of the genome outside the panel with three cache lines per lookup (old cache .bloom61) instead of one block (.bloom61b) |
 | `PJALIGN_SCREEN_SKIP=n` | read filter looks at every n-th 31-mer (16) first and leaves out reads without a target bit there (1 = off) |
+| `PJALIGN_BLOOM_PASSES=n` / `PJALIGN_GENOME_PASSES=n` | build the 61-mer filter in n (8) and the whole-genome index in n (4) passes over parts (less memory while building, same files) |
 | `PJALIGN_G_DEBUG` | prints the scores of each whole-genome check (`gdb` lines) |
 | `PJALIGN_MQ_DEBUG` | prints per mate: score, second score, chain scores, pair scores, MAPQ (stderr) |
 | `PJALIGN_ALIGN_DM=n` | for those pairs: skip a mate with more than n more 31-mers in the decoys than in the targets, it comes from the copy outside (default 25); `PJALIGN_ALIGN_DECOY=0` drops that test |

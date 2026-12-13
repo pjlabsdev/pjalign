@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The two large caches are built in parts, so that a computer with 16 GB builds them without
+  swapping: the 61-mer filter of the genome outside the panel in `PJALIGN_BLOOM_PASSES` (8) passes
+  over parts of its words, each written straight to the cache file (before: the whole 2 GB filter
+  under random writes plus a second copy for writing; on a Mac with 16 GB this thrashed in the
+  memory compressor for hours), the whole-genome index in `PJALIGN_GENOME_PASSES` (4) passes over
+  parts of its buckets (before: about 7 GB of minimizers at once). The reference is read once per
+  pass. Both cache files are byte for byte the same as before.
+
 - Read filter: every 16th 31-mer of a read is looked up first (`PJALIGN_SCREEN_SKIP`, 1 = off); a
   read without a target bit among them (most reads come from elsewhere) is left out without the
   rest of the lookups. Same output on both validation sets (8 and 16; 24 loses 2 reads), about 8 % less CPU.

@@ -143,6 +143,8 @@ fn minimizers(h: &[(u64, bool)], w: usize, a: usize, b: usize, mut f: impl FnMut
     }
 }
 
+static GENOME_PASSES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_GENOME_PASSES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
+
 fn map_file(path: &str) -> io::Result<(&'static [u64], Option<Vec<u64>>)> {
     let f = std::fs::File::open(path)?;
     let len = f.metadata()?.len() as usize;
@@ -210,136 +212,177 @@ impl Genome {
     }
 
     fn build(reference: &str, path: &str) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom};
         let t0 = std::time::Instant::now();
         let w = *GW;
+        // built in PJALIGN_GENOME_PASSES passes over parts of the buckets (the minimizers in one pass
+        // take 7 GB / passes): a computer with 16 GB holds one part at a time; the reference is read
+        // once per pass, the 2-bit genome only in the first
+        let passes = (*GENOME_PASSES).clamp(1, 64);
+        let nbuck = 1usize << B;
         let mut names: Vec<String> = vec![];
         let mut lens: Vec<u64> = vec![];
         let mut seq: Vec<u64> = vec![];
-        let mut ents: Vec<(u64, u64)> = Vec::with_capacity(450_000_000);
-        let mut total = 0u64;
-        let mut contig: Vec<u8> = vec![];
-        let mut name: Option<String> = None;
-        let flush = |name: &str, contig: &mut Vec<u8>, names: &mut Vec<String>, lens: &mut Vec<u64>, seq: &mut Vec<u64>, ents: &mut Vec<(u64, u64)>, total: &mut u64| {
-            let base = *total;
-            // 2-bit sequence, appended at base (N as A: no minimizer covers it)
-            for (i, &c) in contig.iter().enumerate() {
-                let g = base + i as u64;
-                let wi = (g >> 5) as usize;
-                if wi >= seq.len() {
-                    seq.push(0);
-                }
-                let x = code(c);
-                if x < 4 {
-                    seq[wi] |= (x as u64) << ((g & 31) * 2);
-                }
-            }
-            const P: usize = 1 << 20;
-            let nk = contig.len().saturating_sub(K - 1);
-            let parts: Vec<Vec<(u64, u64)>> = (0..nk.div_ceil(P))
-                .into_par_iter()
-                .map(|pi| {
-                    let a = pi * P;
-                    let b = ((pi + 1) * P).min(nk);
-                    // k-mers a .. b + w - 1 (windows starting in [a, b))
-                    let ke = (b + w - 1).min(nk);
-                    let mut h = vec![];
-                    khashes(&contig[a..ke + K - 1], &mut h);
-                    let mut v = vec![];
-                    minimizers(&h, w.min(h.len().max(1)), 0, b - a, |x, i, st| v.push((x, ((base + (a + i) as u64) << 1) | st as u64)));
-                    v
-                })
-                .collect();
-            for p in parts {
-                ents.extend(p);
-            }
-            names.push(name.to_string());
-            lens.push(contig.len() as u64);
-            *total += contig.len() as u64;
-            contig.clear();
-        };
-        for line in BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?).lines() {
-            let line = line?;
-            if let Some(h) = line.strip_prefix('>') {
-                if let Some(n) = name.take() {
-                    flush(&n, &mut contig, &mut names, &mut lens, &mut seq, &mut ents, &mut total);
-                }
-                name = Some(h.split_whitespace().next().unwrap_or("").to_string());
-            } else {
-                contig.extend(line.trim_end().as_bytes());
-            }
-        }
-        if let Some(n) = name.take() {
-            flush(&n, &mut contig, &mut names, &mut lens, &mut seq, &mut ents, &mut total);
-        }
-        if total >= 1 << 32 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "genome index: reference over 4 Gb"));
-        }
-        let t1 = t0.elapsed().as_secs_f64();
-        ents.par_sort_unstable();
-        ents.dedup();
-        // minimizers with too many copies out
-        let mut keep: Vec<bool> = vec![true; ents.len()];
-        {
-            let mut i = 0;
-            while i < ents.len() {
-                let mut j = i + 1;
-                while j < ents.len() && ents[j].0 == ents[i].0 {
-                    j += 1;
-                }
-                if j - i > *MAX_COPIES_V {
-                    keep[i..j].iter_mut().for_each(|x| *x = false);
-                }
-                i = j;
-            }
-        }
-        let mut n = 0usize;
-        for i in 0..ents.len() {
-            if keep[i] {
-                ents[n] = ents[i];
-                n += 1;
-            }
-        }
-        ents.truncate(n);
-        drop(keep);
-        let t2 = t0.elapsed().as_secs_f64();
-        let nbk = (1usize << B) + 1;
+        let tmp = format!("{path}.tmp");
+        let tmp_chk = format!("{path}.chk.tmp");
+        let mut f = io::BufWriter::with_capacity(1 << 24, std::fs::File::create(&tmp)?);
+        let mut fc = io::BufWriter::with_capacity(1 << 24, std::fs::File::create(&tmp_chk)?);
+        let wu = |f: &mut io::BufWriter<std::fs::File>, x: u64| f.write_all(&x.to_le_bytes());
+        let pad = |f: &mut io::BufWriter<std::fs::File>, bytes: usize| f.write_all(&vec![0u8; bytes.div_ceil(8) * 8 - bytes]);
+        let nbk = nbuck + 1;
         let mut bk = vec![0u32; nbk];
-        for e in &ents {
-            bk[(e.0 >> (64 - B)) as usize + 1] += 1;
+        let (mut n, mut total) = (0usize, 0u64);
+        let (mut t_scan, mut t_sort) = (0f64, 0f64);
+        let mut bk_at = 0u64;
+        for pass in 0..passes {
+            let (lo, hi) = ((nbuck * pass / passes) as u64, (nbuck * (pass + 1) / passes) as u64);
+            let first = pass == 0;
+            let tp = std::time::Instant::now();
+            let mut ents: Vec<(u64, u64)> = Vec::with_capacity(450_000_000 / passes + 1_000_000);
+            let mut base = 0u64;
+            let mut contig: Vec<u8> = vec![];
+            let mut name: Option<String> = None;
+            let mut flush = |name: &str, contig: &mut Vec<u8>, ents: &mut Vec<(u64, u64)>, base: &mut u64| {
+                if first {
+                    // 2-bit sequence, appended at base (N as A: no minimizer covers it)
+                    for (i, &c) in contig.iter().enumerate() {
+                        let g = *base + i as u64;
+                        let wi = (g >> 5) as usize;
+                        if wi >= seq.len() {
+                            seq.push(0);
+                        }
+                        let x = code(c);
+                        if x < 4 {
+                            seq[wi] |= (x as u64) << ((g & 31) * 2);
+                        }
+                    }
+                    names.push(name.to_string());
+                    lens.push(contig.len() as u64);
+                }
+                const P: usize = 1 << 20;
+                let nk = contig.len().saturating_sub(K - 1);
+                let b0 = *base;
+                let parts: Vec<Vec<(u64, u64)>> = (0..nk.div_ceil(P))
+                    .into_par_iter()
+                    .map(|pi| {
+                        let a = pi * P;
+                        let b = ((pi + 1) * P).min(nk);
+                        // k-mers a .. b + w - 1 (windows starting in [a, b))
+                        let ke = (b + w - 1).min(nk);
+                        let mut h = vec![];
+                        khashes(&contig[a..ke + K - 1], &mut h);
+                        let mut v = vec![];
+                        minimizers(&h, w.min(h.len().max(1)), 0, b - a, |x, i, st| {
+                            let bu = x >> (64 - B);
+                            if bu >= lo && bu < hi {
+                                v.push((x, ((b0 + (a + i) as u64) << 1) | st as u64));
+                            }
+                        });
+                        v
+                    })
+                    .collect();
+                for p in parts {
+                    ents.extend(p);
+                }
+                *base += contig.len() as u64;
+                contig.clear();
+            };
+            for line in BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?).lines() {
+                let line = line?;
+                if let Some(h) = line.strip_prefix('>') {
+                    if let Some(nm) = name.take() {
+                        flush(&nm, &mut contig, &mut ents, &mut base);
+                    }
+                    name = Some(h.split_whitespace().next().unwrap_or("").to_string());
+                } else {
+                    contig.extend(line.trim_end().as_bytes());
+                }
+            }
+            if let Some(nm) = name.take() {
+                flush(&nm, &mut contig, &mut ents, &mut base);
+            }
+            total = base;
+            if total >= 1 << 32 {
+                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::remove_file(&tmp_chk);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "genome index: reference over 4 Gb"));
+            }
+            t_scan += tp.elapsed().as_secs_f64();
+            let ts = std::time::Instant::now();
+            ents.par_sort_unstable();
+            ents.dedup();
+            // minimizers with too many copies out (all copies of a minimizer lie in one pass)
+            let mut keep: Vec<bool> = vec![true; ents.len()];
+            {
+                let mut i = 0;
+                while i < ents.len() {
+                    let mut j = i + 1;
+                    while j < ents.len() && ents[j].0 == ents[i].0 {
+                        j += 1;
+                    }
+                    if j - i > *MAX_COPIES_V {
+                        keep[i..j].iter_mut().for_each(|x| *x = false);
+                    }
+                    i = j;
+                }
+            }
+            let mut m = 0usize;
+            for i in 0..ents.len() {
+                if keep[i] {
+                    ents[m] = ents[i];
+                    m += 1;
+                }
+            }
+            ents.truncate(m);
+            drop(keep);
+            t_sort += ts.elapsed().as_secs_f64();
+            if first {
+                // header (count of minimizers patched at the end), names, lengths, genome, buckets (patched)
+                for x in [MAGIC, K as u64, w as u64, B as u64, *MAX_COPIES_V as u64, names.len() as u64, seq.len() as u64, 0u64] {
+                    wu(&mut f, x)?;
+                }
+                let nb = names.join("\n");
+                wu(&mut f, nb.len() as u64)?;
+                f.write_all(nb.as_bytes())?;
+                f.write_all(&vec![0u8; nb.len().div_ceil(8) * 8 - nb.len()])?;
+                for &l in &lens {
+                    wu(&mut f, l)?;
+                }
+                f.write_all(unsafe { std::slice::from_raw_parts(seq.as_ptr() as *const u8, seq.len() * 8) })?;
+                seq = vec![];
+                bk_at = f.stream_position()?;
+                f.write_all(&vec![0u8; nbk * 4])?;
+                pad(&mut f, nbk * 4)?;
+            }
+            for e in &ents {
+                bk[(e.0 >> (64 - B)) as usize + 1] += 1;
+                f.write_all(&((e.1 >> 1) as u32).to_le_bytes())?;
+                let c = ((e.0 >> (64 - B - 15)) & 0x7fff) as u16 | ((e.1 as u16 & 1) << 15);
+                fc.write_all(&c.to_le_bytes())?;
+            }
+            n += ents.len();
+            if passes > 1 {
+                eprintln!("pjalign: genome index part {}/{passes}", pass + 1);
+            }
         }
+        pad(&mut f, n * 4)?;
+        fc.flush()?;
+        drop(fc);
+        io::copy(&mut std::fs::File::open(&tmp_chk)?, &mut f)?;
+        pad(&mut f, n * 2)?;
         for i in 1..nbk {
             bk[i] += bk[i - 1];
         }
-        let tmp = format!("{path}.tmp");
-        let mut f = io::BufWriter::with_capacity(1 << 24, std::fs::File::create(&tmp)?);
-        let wu = |f: &mut io::BufWriter<std::fs::File>, x: u64| f.write_all(&x.to_le_bytes());
-        for x in [MAGIC, K as u64, w as u64, B as u64, *MAX_COPIES_V as u64, names.len() as u64, seq.len() as u64, n as u64] {
-            wu(&mut f, x)?;
-        }
-        let nb = names.join("\n");
-        wu(&mut f, nb.len() as u64)?;
-        f.write_all(nb.as_bytes())?;
-        f.write_all(&vec![0u8; nb.len().div_ceil(8) * 8 - nb.len()])?;
-        for &l in &lens {
-            wu(&mut f, l)?;
-        }
-        f.write_all(unsafe { std::slice::from_raw_parts(seq.as_ptr() as *const u8, seq.len() * 8) })?;
-        let pad = |f: &mut io::BufWriter<std::fs::File>, bytes: usize| f.write_all(&vec![0u8; bytes.div_ceil(8) * 8 - bytes]);
-        f.write_all(unsafe { std::slice::from_raw_parts(bk.as_ptr() as *const u8, nbk * 4) })?;
-        pad(&mut f, nbk * 4)?;
-        for e in &ents {
-            f.write_all(&((e.1 >> 1) as u32).to_le_bytes())?;
-        }
-        pad(&mut f, n * 4)?;
-        for e in &ents {
-            let c = ((e.0 >> (64 - B - 15)) & 0x7fff) as u16 | ((e.1 as u16 & 1) << 15);
-            f.write_all(&c.to_le_bytes())?;
-        }
-        pad(&mut f, n * 2)?;
-        f.flush()?;
-        drop(f);
+        let mut file = f.into_inner().map_err(|e| e.into_error())?;
+        file.seek(SeekFrom::Start(7 * 8))?;
+        file.write_all(&(n as u64).to_le_bytes())?;
+        file.seek(SeekFrom::Start(bk_at))?;
+        file.write_all(unsafe { std::slice::from_raw_parts(bk.as_ptr() as *const u8, nbk * 4) })?;
+        file.flush()?;
+        drop(file);
+        std::fs::remove_file(&tmp_chk)?;
         std::fs::rename(&tmp, path)?;
-        eprintln!("pjalign: genome index {} contigs, {total} bases, {n} minimizers (scan {t1:.0} s, sort {t2:.0} s, all {:.0} s)", names.len(), t0.elapsed().as_secs_f64());
+        eprintln!("pjalign: genome index {} contigs, {total} bases, {n} minimizers (scan {t_scan:.0} s, sort {t_sort:.0} s, all {:.0} s)", names.len(), t0.elapsed().as_secs_f64());
         Ok(())
     }
 

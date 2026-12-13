@@ -472,48 +472,66 @@ fn elsewhere_bloom(reference: &str, suffix: &str, panel: &[(String, u64, u64)]) 
         }
     }
     eprintln!("pjalign: 31-mers of the genome outside the panel (once; cached in {path})");
-    let bits = zeroed_huge_atomic(words);
-    let mut contig: Vec<u8> = vec![];
-    let mut name = String::new();
-    let flush = |name: &str, contig: &mut Vec<u8>| {
-        let ins: Vec<(u64, u64)> = panel.iter().filter(|x| x.0 == name).map(|x| (x.1, x.2)).collect();
-        let chunk = 4_000_000usize;
-        (0..contig.len().div_ceil(chunk)).into_par_iter().for_each(|i| {
-            let s = i * chunk;
-            let e = ((i + 1) * chunk + K - 1).min(contig.len());
-            let e = (e + *EK - K).min(contig.len());
-            long_kmers(&contig[s..e], *EK, |o, k| {
-                let p = (s + o) as u64;
-                if ins.iter().any(|&(a, b)| p >= a && p + *EK as u64 <= b) {
-                    return;
-                }
-                for i in bloom_hashes(k) {
-                    bits[i >> 6].fetch_or(1 << (i & 63), std::sync::atomic::Ordering::Relaxed);
-                }
+    // built in PJALIGN_BLOOM_PASSES passes, each over one part of the words, written straight to
+    // the file: a computer with little free memory (16 GB, 2 GB filter) holds one part at a time
+    // instead of compressing and swapping the whole filter under random writes
+    use std::io::Write;
+    let passes = (*BLOOM_PASSES).clamp(1, 64);
+    let tmp = format!("{path}.part");
+    let mut out = std::io::BufWriter::with_capacity(1 << 22, std::fs::File::create(&tmp)?);
+    let mut head = sig.to_le_bytes().to_vec();
+    head.resize(hdr, 0);
+    out.write_all(&head)?;
+    for pass in 0..passes {
+        let (lo, hi) = (words * pass / passes, words * (pass + 1) / passes);
+        let bits = zeroed_huge_atomic(hi - lo);
+        let mut contig: Vec<u8> = vec![];
+        let mut name = String::new();
+        let flush = |name: &str, contig: &mut Vec<u8>| {
+            let ins: Vec<(u64, u64)> = panel.iter().filter(|x| x.0 == name).map(|x| (x.1, x.2)).collect();
+            let chunk = 4_000_000usize;
+            (0..contig.len().div_ceil(chunk)).into_par_iter().for_each(|i| {
+                let s = i * chunk;
+                let e = ((i + 1) * chunk + K - 1).min(contig.len());
+                let e = (e + *EK - K).min(contig.len());
+                long_kmers(&contig[s..e], *EK, |o, k| {
+                    let p = (s + o) as u64;
+                    if ins.iter().any(|&(a, b)| p >= a && p + *EK as u64 <= b) {
+                        return;
+                    }
+                    for i in bloom_hashes(k) {
+                        let w = i >> 6;
+                        if w >= lo && w < hi {
+                            bits[w - lo].fetch_or(1 << (i & 63), std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
             });
-        });
-        contig.clear();
-    };
-    for line in BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?).lines() {
-        let line = line?;
-        if let Some(h) = line.strip_prefix('>') {
-            flush(&name, &mut contig);
-            name = h.split_whitespace().next().unwrap_or("").to_string();
-        } else {
-            contig.extend(line.trim_end().as_bytes());
+            contig.clear();
+        };
+        for line in BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?).lines() {
+            let line = line?;
+            if let Some(h) = line.strip_prefix('>') {
+                flush(&name, &mut contig);
+                name = h.split_whitespace().next().unwrap_or("").to_string();
+            } else {
+                contig.extend(line.trim_end().as_bytes());
+            }
+        }
+        flush(&name, &mut contig);
+        // AtomicU64 has the layout of u64: the part is written as it lies in memory
+        out.write_all(unsafe { std::slice::from_raw_parts(bits.as_ptr() as *const u8, bits.len() * 8) })?;
+        if passes > 1 {
+            eprintln!("pjalign: filter part {}/{passes}", pass + 1);
         }
     }
-    flush(&name, &mut contig);
-    let v: Vec<u64> = bits.into_iter().map(|a| a.into_inner()).collect();
-    let mut out = Vec::with_capacity(hdr + words * 8);
-    out.extend(sig.to_le_bytes());
-    out.resize(hdr, 0);
-    out.extend(unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, words * 8) });
-    if std::fs::write(&path, out).is_err() {
-        eprintln!("pjalign: could not write {path} (continuing)");
-    }
-    Ok(Words::Owned(v))
+    out.flush()?;
+    drop(out);
+    std::fs::rename(&tmp, &path)?;
+    // now cached: mapped (or read) like any later run
+    elsewhere_bloom(reference, suffix, panel)
 }
+static BLOOM_PASSES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_BLOOM_PASSES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
 
 /// does the read match another copy of the genome, outside the panel, better than its place `p`?
 /// Its 31-mers that the place does not have (around its differences) are looked up in the genome
