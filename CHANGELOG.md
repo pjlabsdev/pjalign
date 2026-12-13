@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Mate rescue: the small index of the 2 kb window beside the partner is filled directly (count
+  the positions of each k-mer in its table slot, then place them) instead of sorting all k-mers by
+  hash (`PJALIGN_SMALL_DIRECT`, 0 = old way). The same positions in the same order for every k-mer,
+  same output on both validation sets, about 5 % less CPU.
+
 - The two large caches are built in parts, so that a computer with 16 GB builds them without
   swapping: the 61-mer filter of the genome outside the panel in `PJALIGN_BLOOM_PASSES` (8) passes
   over parts of its words, each written straight to the cache file (before: the whole 2 GB filter

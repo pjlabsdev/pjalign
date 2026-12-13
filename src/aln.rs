@@ -309,11 +309,15 @@ pub struct Index {
     group: Vec<u32>,
 }
 
+static SMALL_DIRECT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_DIRECT", "").map_or(true, |v| v != "0"));
 static SMALL_INDEX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_INDEX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 18));
 
 impl Index {
     pub fn new(names: Vec<String>, seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
         use rayon::prelude::*;
+        if seqs.len() == 1 && seqs[0].len() < *SMALL_INDEX && *SMALL_DIRECT {
+            return Index::new_small(names, seqs, opts);
+        }
         let tq = std::time::Instant::now();
         // a small index (the window of a mate rescue) is built in the calling thread: splitting it
         // costs more than it saves
@@ -429,6 +433,40 @@ impl Index {
         }
         let mut gid: AHashMap<&str, u32> = AHashMap::new();
         let group = names.iter().map(|n| { let g = n.split('*').next().unwrap_or(""); let l = gid.len() as u32; *gid.entry(g).or_insert(l) }).collect();
+        Index { opts, names, seqs, map, pos, group }
+    }
+
+    /// one short sequence (the window of a mate rescue): the table is filled directly, counting the
+    /// positions of each k-mer in its slot first and then placing them, instead of sorting all
+    /// k-mers by hash; a lookup gives the same positions in the same order as from new()
+    fn new_small(names: Vec<String>, mut seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
+        seqs[0].make_ascii_uppercase();
+        let mut ks: Vec<(u64, u32)> = Vec::with_capacity(seqs[0].len());
+        kmers(&seqs[0], opts.k, |x, i| ks.push((x, i as u32)));
+        let mut map = KTable::with_capacity(ks.len());
+        let mask = map.slots.len() - 1;
+        let mut at: Vec<u32> = Vec::with_capacity(ks.len());
+        for &(k, _) in &ks {
+            let mut i = map.slot(k);
+            while map.slots[i].2 != 0 && map.slots[i].0 != k {
+                i = (i + 1) & mask;
+            }
+            map.slots[i].0 = k;
+            map.slots[i].2 += 1;
+            at.push(i as u32);
+        }
+        let mut run = 0u32;
+        for sl in map.slots.iter_mut() {
+            run += sl.2;
+            sl.1 = run;
+        }
+        let mut pos = vec![(0u32, 0u32); ks.len()];
+        for (&(_, p), &i) in ks.iter().zip(&at).rev() {
+            let sl = &mut map.slots[i as usize];
+            sl.1 -= 1;
+            pos[sl.1 as usize] = (0, p);
+        }
+        let group = vec![0u32; names.len()];
         Index { opts, names, seqs, map, pos, group }
     }
 
@@ -2615,6 +2653,36 @@ fn dp_in(q: &[u8], r: &[u8], sc: &Score, ext: bool, n: usize, m: usize, full: bo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_index_runs_match_sorted_kmers() {
+        // every k-mer of a window gives the same positions, in order, as all k-mers sorted
+        let mut x = 12345u64;
+        let mut seq: Vec<u8> = (0..2200)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b"ACGTacgtN"[(x >> 33) as usize % 9]
+            })
+            .collect();
+        seq.extend_from_slice(&b"ACGTACGTAC".repeat(30));
+        let idx = Index::new_small(vec![String::new()], vec![seq.clone()], Opts::sr_single());
+        let mut all: Vec<(u64, u32)> = vec![];
+        kmers(&seq.to_ascii_uppercase(), 15, |k, i| all.push((k, i as u32)));
+        all.sort_unstable();
+        let mut i = 0;
+        while i < all.len() {
+            let mut j = i;
+            while j < all.len() && all[j].0 == all[i].0 {
+                j += 1;
+            }
+            let (st, n) = idx.map.get(all[i].0).unwrap();
+            let got: Vec<u32> = idx.pos[st as usize..(st + n) as usize].iter().map(|p| p.1).collect();
+            let want: Vec<u32> = all[i..j].iter().map(|p| p.1).collect();
+            assert_eq!(got, want);
+            i = j;
+        }
+        assert_eq!(idx.pos.len(), all.len());
+    }
+
     use super::*;
 
     #[test]
