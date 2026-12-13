@@ -1632,6 +1632,9 @@ pub struct Counts {
 /// Align all pairs of R1/R2 (batches read in a thread, screened and aligned in parallel); returns
 /// the records in input order of the pairs, and the counts. `progress` sees the pairs read so far.
 pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u64)) -> io::Result<(Vec<Rec>, Counts)> {
+    if !crate::switch("PJALIGN_DP_SMALL", "").is_ok_and(|v| v == "1") {
+        aln::DP_SMALL_ON.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<Fq>, Vec<Fq>)>(4);
     let (p1, p2) = (r1.to_string(), r2.to_string());
     let reader = std::thread::spawn(move || -> io::Result<u64> {

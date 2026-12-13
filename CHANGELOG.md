@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Panel mode no longer keeps the per-thread memo of small alignments (`PJALIGN_DP_SMALL=1` keeps
+  it): reads rarely repeat an alignment, and hashing both sequences cost more than it saved. Same
+  output, about 2 % less CPU.
+
 - Mate rescue: the small index of the 2 kb window beside the partner is filled directly (count
   the positions of each k-mer in its table slot, then place them) instead of sorting all k-mers by
   hash (`PJALIGN_SMALL_DIRECT`, 0 = old way). The same positions in the same order for every k-mer,

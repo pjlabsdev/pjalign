@@ -1592,9 +1592,13 @@ thread_local! {
     static DP_SMALL: std::cell::RefCell<AHashMap<u128, DpOut>> = std::cell::RefCell::new(AHashMap::new());
 }
 
+/// the per-thread memo of small alignments pays off when alleles of one gene are compared; reads
+/// against a panel rarely repeat an alignment, so the panel mode turns it off (hashing costs more)
+pub static DP_SMALL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub fn dp(q: &[u8], r: &[u8], sc: &Score, ext: bool) -> DpOut {
     let cells = q.len() * r.len();
-    if cells < 1000 {
+    if cells < 1000 || (cells < 200_000 && !DP_SMALL_ON.load(std::sync::atomic::Ordering::Relaxed)) {
         return dp_raw(q, r, sc, ext);
     }
     use std::hash::{Hash, Hasher};
