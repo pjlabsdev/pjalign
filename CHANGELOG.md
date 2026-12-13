@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Whole-genome check: of the candidate places only the first 16 (second tries) or 128 of each kind
+  (inside, outside the targets) are scored; candidates below that count of their kind are dropped
+  before the stable sort (`PJALIGN_CANDS_TRIM`, 0 = sort all, up to 100,000 for a pair in an L1).
+  Same order of the scored ones, same output; checks of second tries 7.2 -> 6.7 s.
+
 - Mate rescue: the window index holds only the k-mers of the mate and its reverse complement (the
   only ones the mapping looks up), found by one scan of the window against a small table of them
   (`PJALIGN_SMALL_FOR`, 0 = all k-mers of the window). Same positions per k-mer, same output;

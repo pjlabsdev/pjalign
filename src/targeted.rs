@@ -1566,8 +1566,26 @@ impl Panel {
                 }
             }
         }
-        cands.sort_by(|u, v| v.0.cmp(&u.0));
         let ins_of = |a: Option<Place>, b: Option<Place>| a.is_some_and(|p| inside(p.d)) || b.is_some_and(|p| inside(p.d));
+        // only the first `cap` of each kind (inside, outside) in count order are scored: candidates
+        // below the cap-th count of their kind are dropped before the (stable) sort, which keeps
+        // the order of the rest
+        let cap = if strict > 0 { *EMPTY_CANDS } else { *G_CANDS };
+        if *CANDS_TRIM && cands.len() > 4 * cap {
+            let kinds: Vec<bool> = cands.iter().map(|c| ins_of(c.1, c.2)).collect();
+            let thr = |want: bool| -> u32 {
+                let mut v: Vec<u32> = cands.iter().zip(&kinds).filter(|(_, k)| **k == want).map(|(c, _)| c.0).collect();
+                if v.len() <= cap {
+                    return 0;
+                }
+                let i = v.len() - cap;
+                *v.select_nth_unstable(i).1
+            };
+            let (ti_, to_) = (thr(true), thr(false));
+            let mut it = kinds.iter();
+            cands.retain(|c| c.0 >= if *it.next().unwrap() { ti_ } else { to_ });
+        }
+        cands.sort_by(|u, v| v.0.cmp(&u.0));
         let (mut n_in, mut n_out) = (0, 0);
         for &(_, a, b) in cands.iter() {
             let ins = ins_of(a, b);
@@ -1819,6 +1837,7 @@ thread_local! {
 static EMPTY_SMIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_SMIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
 static EMPTY_U61: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_U61", "").is_ok_and(|v| v != "0"));
 static EMPTY_ONLY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_ONLY", "").map_or(true, |v| v != "0"));
+static CANDS_TRIM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_CANDS_TRIM", "").map_or(true, |v| v != "0"));
 static EMPTY_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(16));
 static EMPTY_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
 static EMPTY_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EMPTY_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100000));
