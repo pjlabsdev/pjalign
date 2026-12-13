@@ -783,7 +783,7 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         let seq = &idx.seqs[p.seq];
         let (w0, w1) = (p.r_st.saturating_sub(1000), (p.r_en + 1000).min(seq.len()));
         let qo: Vec<u8> = if p.fwd { aln::revcomp(qs[mate]) } else { qs[mate].to_ascii_uppercase() };
-        let sub = aln::Index::new(vec![String::new()], vec![seq[w0..w1].to_vec()], aln::Opts::sr_single());
+        let sub = aln::Index::small_for(&seq[w0..w1], aln::Opts::sr_single(), &qo);
         // a rescued mate must align as a whole and well: a partial piece of a mate that belongs to
         // another copy elsewhere would make the pair look aligned and keep the partner's MAPQ up
         let ql = qo.len();

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Mate rescue: the window index holds only the k-mers of the mate and its reverse complement (the
+  only ones the mapping looks up), found by one scan of the window against a small table of them
+  (`PJALIGN_SMALL_FOR`, 0 = all k-mers of the window). Same positions per k-mer, same output;
+  12 -> 6 us per window (199,000 windows on the hard set).
+
 - FASTQ input: batches whose pairs are done go back to the reader, which fills their records again
   in place (`PJALIGN_FQ_REUSE`, 0 = new records for every batch). Three allocations per read and
   their frees across threads are gone; same output, hard set wall 42 -> 38 s, CPU about 5 % less

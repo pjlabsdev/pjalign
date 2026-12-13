@@ -310,6 +310,7 @@ pub struct Index {
 }
 
 static SMALL_DIRECT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_DIRECT", "").map_or(true, |v| v != "0"));
+static SMALL_FOR: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_FOR", "").map_or(true, |v| v != "0"));
 static SMALL_INDEX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_INDEX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 18));
 
 impl Index {
@@ -468,6 +469,79 @@ impl Index {
         }
         let group = vec![0u32; names.len()];
         Index { opts, names, seqs, map, pos, group }
+    }
+
+    /// Index::new of one short sequence (a mate rescue window), holding only the k-mers that
+    /// `query` or its reverse complement have: map(query) looks up nothing else, so it finds the same
+    /// positions in the same order as with the whole window indexed. The window is scanned once
+    /// against a small table of the query's k-mers instead of indexing every k-mer of the window.
+    pub fn small_for(seq: &[u8], opts: Opts, query: &[u8]) -> Index {
+        if !*SMALL_FOR || seq.len() >= *SMALL_INDEX || !*SMALL_DIRECT {
+            return Index::new(vec![String::new()], vec![seq.to_vec()], opts);
+        }
+        let k = opts.k;
+        let mut sq: Vec<u8> = seq.to_ascii_uppercase();
+        // the query's k-mers, both strands: an open-addressing set (key, count, slot of first hit)
+        let mut qk: Vec<u64> = Vec::with_capacity(2 * query.len());
+        kmers(query, k, |x, _| {
+            qk.push(x);
+            // reverse complement of a k-mer
+            let mut r = 0u64;
+            let mut y = x;
+            for _ in 0..k {
+                r = (r << 2) | (3 - (y & 3));
+                y >>= 2;
+            }
+            qk.push(r);
+        });
+        let bits = ((qk.len().max(1) * 2).next_power_of_two().trailing_zeros()).max(4);
+        let size = 1usize << bits;
+        let mask = size - 1;
+        let mut keys = vec![u64::MAX; size];
+        let mut cnt = vec![0u32; size];
+        let home = |x: u64| (x.wrapping_mul(KT_MUL) >> (64 - bits)) as usize;
+        for &x in &qk {
+            let mut i = home(x);
+            while keys[i] != u64::MAX && keys[i] != x {
+                i = (i + 1) & mask;
+            }
+            keys[i] = x;
+        }
+        // window k-mers that the query has, in window order
+        let mut hits: Vec<(u32, u32)> = Vec::new();
+        kmers(&sq, k, |x, i| {
+            let mut j = home(x);
+            loop {
+                let y = keys[j];
+                if y == u64::MAX {
+                    return;
+                }
+                if y == x {
+                    cnt[j] += 1;
+                    hits.push((j as u32, i as u32));
+                    return;
+                }
+                j = (j + 1) & mask;
+            }
+        });
+        let present = cnt.iter().filter(|&&c| c > 0).count();
+        let mut map = KTable::with_capacity(present);
+        let mut start = vec![0u32; size];
+        let mut run = 0u32;
+        for j in 0..size {
+            if cnt[j] > 0 {
+                start[j] = run;
+                map.insert(keys[j], (run, cnt[j]));
+                run += cnt[j];
+            }
+        }
+        let mut pos = vec![(0u32, 0u32); hits.len()];
+        for &(j, i) in &hits {
+            pos[start[j as usize] as usize] = (0, i);
+            start[j as usize] += 1;
+        }
+        sq.shrink_to_fit();
+        Index { opts, names: vec![String::new()], seqs: vec![sq], map, pos, group: vec![0] }
     }
 
     pub fn single(seq: &[u8], opts: Opts) -> Index {
@@ -2805,5 +2879,41 @@ fn occ_limit(max_occ: usize) -> usize {
     match OCC_CAP.get() {
         0 => l,
         c => l.min(c),
+    }
+}
+
+#[cfg(test)]
+mod small_for_tests {
+    use super::*;
+    #[test]
+    fn small_for_maps_like_the_whole_window() {
+        let mut x = 7u64;
+        let mut rnd = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x >> 33
+        };
+        for t in 0..200 {
+            let mut seq: Vec<u8> = (0..2150).map(|_| b"ACGT"[rnd() as usize % 4]).collect();
+            // repeats inside the window: copies of a stretch
+            if t % 3 == 0 {
+                let c: Vec<u8> = seq[300..420].to_vec();
+                seq[900..1020].copy_from_slice(&c);
+                seq[1500..1620].copy_from_slice(&c);
+            }
+            if t % 5 == 0 {
+                seq[700] = b'N';
+            }
+            let a = (rnd() as usize) % 1900;
+            let mut q: Vec<u8> = seq[a..a + 150].to_vec();
+            for _ in 0..(t % 6) {
+                let i = rnd() as usize % q.len();
+                q[i] = b"ACGTN"[rnd() as usize % 5];
+            }
+            let q = if t % 2 == 0 { revcomp(&q) } else { q };
+            let full = Index::new(vec![String::new()], vec![seq.clone()], Opts::sr_single());
+            let part = Index::small_for(&seq, Opts::sr_single(), &q);
+            let (h1, h2) = (full.map(&q), part.map(&q));
+            assert_eq!(format!("{h1:?}"), format!("{h2:?}"), "case {t}");
+        }
     }
 }
