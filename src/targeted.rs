@@ -834,6 +834,9 @@ const BONUS: i32 = 33;
 static G_LEAD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LEAD", "").map_or(true, |v| v != "0"));
 /// scores per 6.02 of MAPQ (as MATE_DIV) for a pair whose place only the haplotypes prefer
 static HAPS_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(14.0));
+/// a place that only the haplotypes prefer: the targets themselves fit the pair at another place
+/// better, as well, or less than this much worse
+static HAPS_NEAR: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_NEAR", "").ok().and_then(|v| v.parse().ok()).unwrap_or(11));
 /// pairs without a difference to the targets are not compared with the haplotypes
 static HAPS_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_SKIP", "").map_or(true, |v| v != "0"));
 /// 61-mers of the targets alone that a pair needs to get its MAPQ back when it also has some of
@@ -1012,11 +1015,11 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             qpe = [Some(lift(q0)), Some(lift(q1))];
         }
     }
-    // the haplotypes put the pair at a place although the targets themselves fit it better at another
+    // the haplotypes put the pair at a place although the targets themselves do not clearly prefer it
     let against = haps.is_some() && paired.is_some_and(|(_, i, j)| {
         let plain = |i: usize, j: usize| m[0][i].score - m[0][i].raise + m[1][j].score - m[1][j].raise;
         let own = plain(i, j);
-        pairs.iter().any(|x| plain(x.1, x.2) > own)
+        pairs.iter().any(|x| (x.1, x.2) != (i, j) && plain(x.1, x.2) + *HAPS_NEAR > own)
     });
     let mut out: [Vec<Hit>; 2] = [vec![], vec![]];
     let mut gone = false;
