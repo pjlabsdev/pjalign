@@ -2,7 +2,7 @@
 //! (from brca12-wgs src/fastq.rs, main 81a3375).
 use crate::fastq::Fq;
 use crate::targeted::Hit;
-use ahash::{AHashMap, AHashSet};
+
 use noodles::sam;
 use std::io::{self, Write};
 
@@ -138,32 +138,51 @@ pub fn mark_duplicates(recs: &mut [Rec]) {
             (r.tid, r.pos as i64 - lead(&r.cigar), false)
         }
     };
-    let mut by_name: AHashMap<Vec<u8>, Vec<usize>> = AHashMap::new();
-    for (i, r) in recs.iter().enumerate() {
-        if r.flag & 0x900 == 0 {
-            by_name.entry(r.name.clone()).or_default().push(i);
+    // records by name (all of them: a duplicate pair is flagged in its secondary and
+    // supplementary records as well), in record order within a name
+    use rayon::prelude::*;
+    let mut order: Vec<usize> = (0..recs.len()).collect();
+    order.par_sort_by(|&x, &y| recs[x].name.cmp(&recs[y].name).then(x.cmp(&y)));
+    let mut runs: Vec<(usize, usize)> = vec![];
+    let mut a = 0;
+    while a < order.len() {
+        let mut b = a + 1;
+        while b < order.len() && recs[order[b]].name == recs[order[a]].name {
+            b += 1;
+        }
+        runs.push((a, b));
+        a = b;
+    }
+    let keyed: Vec<((usize, i64, bool, usize, i64, bool), u64, usize)> = runs
+        .par_iter()
+        .enumerate()
+        .filter_map(|(ri, &(a, b))| {
+            let idx: Vec<usize> = order[a..b].iter().copied().filter(|&i| recs[i].flag & 0x900 == 0).collect();
+            if idx.len() != 2 || idx.iter().any(|&i| recs[i].flag & 0x4 != 0) {
+                return None;
+            }
+            let (p, q) = (five(&recs[idx[0]]), five(&recs[idx[1]]));
+            let key = if (p.0, p.1) <= (q.0, q.1) { (p.0, p.1, p.2, q.0, q.1, q.2) } else { (q.0, q.1, q.2, p.0, p.1, p.2) };
+            let score: u64 = idx.iter().map(|&i| recs[i].qual.iter().filter(|&&q| q >= 15).map(|&q| q as u64).sum::<u64>()).sum();
+            Some((key, score, ri))
+        })
+        .collect();
+    // per position key: the pair with the highest score (then the first name) stays, the rest are duplicates
+    let mut ks: Vec<usize> = (0..keyed.len()).collect();
+    ks.par_sort_by(|&x, &y| {
+        let (u, v) = (&keyed[x], &keyed[y]);
+        u.0.cmp(&v.0).then(v.1.cmp(&u.1)).then(recs[order[runs[u.2].0]].name.cmp(&recs[order[runs[v.2].0]].name))
+    });
+    let mut dup_runs: Vec<usize> = vec![];
+    for w in 1..ks.len() {
+        if keyed[ks[w]].0 == keyed[ks[w - 1]].0 {
+            dup_runs.push(keyed[ks[w]].2);
         }
     }
-    let mut groups: AHashMap<(usize, i64, bool, usize, i64, bool), Vec<(u64, Vec<u8>)>> = AHashMap::new();
-    for (name, idx) in &by_name {
-        if idx.len() != 2 || idx.iter().any(|&i| recs[i].flag & 0x4 != 0) {
-            continue;
-        }
-        let (a, b) = (five(&recs[idx[0]]), five(&recs[idx[1]]));
-        let key = if (a.0, a.1) <= (b.0, b.1) { (a.0, a.1, a.2, b.0, b.1, b.2) } else { (b.0, b.1, b.2, a.0, a.1, a.2) };
-        let score: u64 = idx.iter().map(|&i| recs[i].qual.iter().filter(|&&q| q >= 15).map(|&q| q as u64).sum::<u64>()).sum();
-        groups.entry(key).or_default().push((score, name.clone()));
-    }
-    let mut dups: AHashSet<Vec<u8>> = AHashSet::new();
-    for (_, mut v) in groups {
-        if v.len() > 1 {
-            v.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
-            dups.extend(v.into_iter().skip(1).map(|x| x.1));
-        }
-    }
-    for r in recs.iter_mut() {
-        if dups.contains(&r.name) {
-            r.flag |= 0x400;
+    for ri in dup_runs {
+        let (a, b) = runs[ri];
+        for k in a..b {
+            recs[order[k]].flag |= 0x400;
         }
     }
 }

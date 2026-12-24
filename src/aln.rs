@@ -309,11 +309,21 @@ pub struct Index {
     group: Vec<u32>,
 }
 
+static SMALL_DIRECT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_DIRECT", "").map_or(true, |v| v != "0"));
+static SMALL_FOR: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_FOR", "").map_or(true, |v| v != "0"));
+static SMALL_INDEX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SMALL_INDEX", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 18));
+
 impl Index {
     pub fn new(names: Vec<String>, seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
         use rayon::prelude::*;
+        if seqs.len() == 1 && seqs[0].len() < *SMALL_INDEX && *SMALL_DIRECT {
+            return Index::new_small(names, seqs, opts);
+        }
         let tq = std::time::Instant::now();
-        let seqs: Vec<Vec<u8>> = seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect();
+        // a small index (the window of a mate rescue) is built in the calling thread: splitting it
+        // costs more than it saves
+        let small = seqs.iter().map(|s| s.len()).sum::<usize>() < *SMALL_INDEX;
+        let seqs: Vec<Vec<u8>> = if small { seqs.into_iter().map(|s| s.to_ascii_uppercase()).collect() } else { seqs.into_par_iter().map(|s| s.to_ascii_uppercase()).collect() };
         // all k-mers as (hash, sequence, position), sorted by hash: the hash is a bijection of the
         // k-mer, so equal k-mers stay together with their positions in (sequence, position) order as
         // before, and the runs come in the order of their home slots in the table
@@ -331,30 +341,34 @@ impl Index {
                 a += P;
             }
         }
-        let parts: Vec<Vec<(u64, u32, u32)>> = pieces
-            .par_iter()
-            .map(|&(si, a, b)| {
-                let mut v = Vec::with_capacity(b - a);
-                kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
-                v
-            })
-            .collect();
+        let piece = |&(si, a, b): &(usize, usize, usize)| {
+            let mut v = Vec::with_capacity(b - a);
+            kmers(&seqs[si][a..b], opts.k, |x, i| v.push((x.wrapping_mul(KT_MUL), si as u32, (i + a) as u32)));
+            v
+        };
+        let parts: Vec<Vec<(u64, u32, u32)>> = if small { pieces.iter().map(piece).collect() } else { pieces.par_iter().map(piece).collect() };
         let mut all: Vec<(u64, u32, u32)> = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
         for p in parts {
             all.extend(p);
         }
         let t1 = tq.elapsed().as_secs_f64();
-        all.par_sort_unstable();
+        if small {
+            all.sort_unstable();
+        } else {
+            all.par_sort_unstable();
+        }
         let t2 = tq.elapsed().as_secs_f64();
-        let pos: Vec<(u32, u32)> = all.par_iter().map(|x| (x.1, x.2)).collect();
-        let starts: Vec<u32> = (0..all.len()).into_par_iter().filter(|&i| i == 0 || all[i].0 != all[i - 1].0).map(|i| i as u32).collect();
+        let pos: Vec<(u32, u32)> = if small { all.iter().map(|x| (x.1, x.2)).collect() } else { all.par_iter().map(|x| (x.1, x.2)).collect() };
+        let is_start = |&i: &usize| i == 0 || all[i].0 != all[i - 1].0;
+        let starts: Vec<u32> = if small { (0..all.len()).filter(is_start).map(|i| i as u32).collect() } else { (0..all.len()).into_par_iter().filter(is_start).map(|i| i as u32).collect() };
         let mut map = KTable::with_capacity(starts.len());
         // inserted in home-slot order, linear probing puts run r at max(home, slot of run r-1 + 1):
         // slot r = r + max over j <= r of (home j - j), a prefix maximum computed in parallel
         let nr = starts.len();
         let home = |r: usize| (all[starts[r] as usize].0 >> map.shift) as i64;
         const CH: usize = 1 << 16;
-        let cmax: Vec<i64> = (0..nr.div_ceil(CH)).into_par_iter().map(|c| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN)).collect();
+        let cm = |c: usize| (c * CH..((c + 1) * CH).min(nr)).map(|r| home(r) - r as i64).max().unwrap_or(i64::MIN);
+        let cmax: Vec<i64> = if small { (0..nr.div_ceil(CH)).map(cm).collect() } else { (0..nr.div_ceil(CH)).into_par_iter().map(cm).collect() };
         let mut carry = Vec::with_capacity(cmax.len());
         let mut m = i64::MIN;
         for &x in &cmax {
@@ -362,9 +376,7 @@ impl Index {
             m = m.max(x);
         }
         let size = map.slots.len();
-        let placed: Vec<Vec<(usize, u64, u32, u32)>> = (0..cmax.len())
-            .into_par_iter()
-            .map(|c| {
+        let place = |c: usize| {
                 let mut m = carry[c];
                 let mut wrap = vec![];
                 let mut out = Vec::with_capacity(CH);
@@ -382,8 +394,8 @@ impl Index {
                 }
                 out.extend(wrap);
                 out
-            })
-            .collect();
+            };
+        let placed: Vec<Vec<(usize, u64, u32, u32)>> = if small { (0..cmax.len()).map(place).collect() } else { (0..cmax.len()).into_par_iter().map(place).collect() };
         let t3 = tq.elapsed().as_secs_f64();
         {
             // distinct slots per run: written in parallel through slices split at chunk borders
@@ -398,11 +410,16 @@ impl Index {
                 base = last.0 + 1;
                 rest = b;
             }
-            jobs.into_par_iter().for_each(|(sl, b0, items)| {
+            let fill = |(sl, b0, items): (&mut [(u64, u32, u32)], usize, &[(usize, u64, u32, u32)])| {
                 for &(at, k, st, n) in items {
                     sl[at - b0] = (k, st, n);
                 }
-            });
+            };
+            if small {
+                jobs.into_iter().for_each(fill);
+            } else {
+                jobs.into_par_iter().for_each(fill);
+            }
         }
         // runs past the end of the table wrap around to its start, as the probing does
         for p in &placed {
@@ -418,6 +435,113 @@ impl Index {
         let mut gid: AHashMap<&str, u32> = AHashMap::new();
         let group = names.iter().map(|n| { let g = n.split('*').next().unwrap_or(""); let l = gid.len() as u32; *gid.entry(g).or_insert(l) }).collect();
         Index { opts, names, seqs, map, pos, group }
+    }
+
+    /// one short sequence (the window of a mate rescue): the table is filled directly, counting the
+    /// positions of each k-mer in its slot first and then placing them, instead of sorting all
+    /// k-mers by hash; a lookup gives the same positions in the same order as from new()
+    fn new_small(names: Vec<String>, mut seqs: Vec<Vec<u8>>, opts: Opts) -> Index {
+        seqs[0].make_ascii_uppercase();
+        let mut ks: Vec<(u64, u32)> = Vec::with_capacity(seqs[0].len());
+        kmers(&seqs[0], opts.k, |x, i| ks.push((x, i as u32)));
+        let mut map = KTable::with_capacity(ks.len());
+        let mask = map.slots.len() - 1;
+        let mut at: Vec<u32> = Vec::with_capacity(ks.len());
+        for &(k, _) in &ks {
+            let mut i = map.slot(k);
+            while map.slots[i].2 != 0 && map.slots[i].0 != k {
+                i = (i + 1) & mask;
+            }
+            map.slots[i].0 = k;
+            map.slots[i].2 += 1;
+            at.push(i as u32);
+        }
+        let mut run = 0u32;
+        for sl in map.slots.iter_mut() {
+            run += sl.2;
+            sl.1 = run;
+        }
+        let mut pos = vec![(0u32, 0u32); ks.len()];
+        for (&(_, p), &i) in ks.iter().zip(&at).rev() {
+            let sl = &mut map.slots[i as usize];
+            sl.1 -= 1;
+            pos[sl.1 as usize] = (0, p);
+        }
+        let group = vec![0u32; names.len()];
+        Index { opts, names, seqs, map, pos, group }
+    }
+
+    /// Index::new of one short sequence (a mate rescue window), holding only the k-mers that
+    /// `query` or its reverse complement have: map(query) looks up nothing else, so it finds the same
+    /// positions in the same order as with the whole window indexed. The window is scanned once
+    /// against a small table of the query's k-mers instead of indexing every k-mer of the window.
+    pub fn small_for(seq: &[u8], opts: Opts, query: &[u8]) -> Index {
+        if !*SMALL_FOR || seq.len() >= *SMALL_INDEX || !*SMALL_DIRECT {
+            return Index::new(vec![String::new()], vec![seq.to_vec()], opts);
+        }
+        let k = opts.k;
+        let mut sq: Vec<u8> = seq.to_ascii_uppercase();
+        // the query's k-mers, both strands: an open-addressing set (key, count, slot of first hit)
+        let mut qk: Vec<u64> = Vec::with_capacity(2 * query.len());
+        kmers(query, k, |x, _| {
+            qk.push(x);
+            // reverse complement of a k-mer
+            let mut r = 0u64;
+            let mut y = x;
+            for _ in 0..k {
+                r = (r << 2) | (3 - (y & 3));
+                y >>= 2;
+            }
+            qk.push(r);
+        });
+        let bits = ((qk.len().max(1) * 2).next_power_of_two().trailing_zeros()).max(4);
+        let size = 1usize << bits;
+        let mask = size - 1;
+        let mut keys = vec![u64::MAX; size];
+        let mut cnt = vec![0u32; size];
+        let home = |x: u64| (x.wrapping_mul(KT_MUL) >> (64 - bits)) as usize;
+        for &x in &qk {
+            let mut i = home(x);
+            while keys[i] != u64::MAX && keys[i] != x {
+                i = (i + 1) & mask;
+            }
+            keys[i] = x;
+        }
+        // window k-mers that the query has, in window order
+        let mut hits: Vec<(u32, u32)> = Vec::new();
+        kmers(&sq, k, |x, i| {
+            let mut j = home(x);
+            loop {
+                let y = keys[j];
+                if y == u64::MAX {
+                    return;
+                }
+                if y == x {
+                    cnt[j] += 1;
+                    hits.push((j as u32, i as u32));
+                    return;
+                }
+                j = (j + 1) & mask;
+            }
+        });
+        let present = cnt.iter().filter(|&&c| c > 0).count();
+        let mut map = KTable::with_capacity(present);
+        let mut start = vec![0u32; size];
+        let mut run = 0u32;
+        for j in 0..size {
+            if cnt[j] > 0 {
+                start[j] = run;
+                map.insert(keys[j], (run, cnt[j]));
+                run += cnt[j];
+            }
+        }
+        let mut pos = vec![(0u32, 0u32); hits.len()];
+        for &(j, i) in &hits {
+            pos[start[j as usize] as usize] = (0, i);
+            start[j as usize] += 1;
+        }
+        sq.shrink_to_fit();
+        Index { opts, names: vec![String::new()], seqs: vec![sq], map, pos, group: vec![0] }
     }
 
     pub fn single(seq: &[u8], opts: Opts) -> Index {
@@ -556,7 +680,8 @@ impl Index {
                         b += 1;
                     }
                     let s = ps[a].0;
-                    if b - a <= self.opts.max_occ_seq && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
+                    let only = ONLY_SEQS.get();
+                    if b - a <= self.opts.max_occ_seq && (only == 0 || (s as usize) < only) && chosen.as_ref().map_or(true, |c| c[s as usize * 2 + si]) {
                         let mut x = bid[s as usize];
                         if x == u32::MAX {
                             x = bl.len() as u32;
@@ -1289,6 +1414,35 @@ thread_local! {
     /// set when a k-mer with up to 5000 hits gave no anchors because of max_occ
     pub static OCC_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+/// the per-thread switches of one read pair (OCC_OVERRIDE, OCC_CAP, ALIGN_CAP, CAP_TARGETS,
+/// OCC_DROPPED, ONLY_SEQS). Building a small index (mate rescue) runs rayon jobs, and while it waits the thread
+/// can take up another read pair: that pair starts from the defaults and gives the switches back as
+/// it found them, so neither pair sees the other's (else the output depended on the threads)
+#[derive(Clone, Copy)]
+pub struct PairState(usize, usize, usize, usize, bool, usize);
+
+impl PairState {
+    /// the current switches, then the defaults for a new pair
+    pub fn enter() -> PairState {
+        let s = PairState(OCC_OVERRIDE.get(), OCC_CAP.get(), ALIGN_CAP.get(), CAP_TARGETS.get(), OCC_DROPPED.get(), ONLY_SEQS.get());
+        ONLY_SEQS.set(0);
+        OCC_OVERRIDE.set(0);
+        OCC_CAP.set(0);
+        ALIGN_CAP.set(0);
+        CAP_TARGETS.set(usize::MAX);
+        OCC_DROPPED.set(false);
+        s
+    }
+    pub fn leave(self) {
+        OCC_OVERRIDE.set(self.0);
+        OCC_CAP.set(self.1);
+        ALIGN_CAP.set(self.2);
+        CAP_TARGETS.set(self.3);
+        OCC_DROPPED.set(self.4);
+        ONLY_SEQS.set(self.5);
+    }
+}
+
 /// 0.5 * log2(d) for the gap cost of chaining (the same values, without the log in the inner loop)
 static HALF_LOG2: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=5000).map(|d| 0.5 * (d as f32).log2()).collect());
 static NO_MEMO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_NOMEMO", "").is_ok_and(|v| v == "1"));
@@ -1512,9 +1666,13 @@ thread_local! {
     static DP_SMALL: std::cell::RefCell<AHashMap<u128, DpOut>> = std::cell::RefCell::new(AHashMap::new());
 }
 
+/// the per-thread memo of small alignments pays off when alleles of one gene are compared; reads
+/// against a panel rarely repeat an alignment, so the panel mode turns it off (hashing costs more)
+pub static DP_SMALL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub fn dp(q: &[u8], r: &[u8], sc: &Score, ext: bool) -> DpOut {
     let cells = q.len() * r.len();
-    if cells < 1000 {
+    if cells < 1000 || (cells < 200_000 && !DP_SMALL_ON.load(std::sync::atomic::Ordering::Relaxed)) {
         return dp_raw(q, r, sc, ext);
     }
     use std::hash::{Hash, Hasher};
@@ -1645,6 +1803,11 @@ thread_local! {
 }
 
 thread_local! {
+    /// when > 0: only sequences below this index are chained (the targets of a panel)
+    pub static ONLY_SEQS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
     /// tests: the row-wise extension, to compare the anti-diagonal one with
     pub(crate) static FORCE_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1656,6 +1819,10 @@ static EXT_AD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::sw
 fn dp_ext_ad(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
+        if fits16(n, m, sc) {
+            // SAFETY: the CPU has AVX2
+            return unsafe { dp_ext_ad16_avx2(q, r, sc, n, m, full, w, ext) };
+        }
         // SAFETY: the CPU has AVX2
         return unsafe { dp_ext_ad_avx2(q, r, sc, n, m, full, w, ext) };
     }
@@ -1998,6 +2165,427 @@ fn dp_ext_ad_impl(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool
     (score, bi, bj, out)
 }
 
+/// the 16-bit copy of the anti-diagonal extension: twice the cells per instruction. Exact while
+/// every value stays far from the 16-bit limits and every value derived from "minus infinity" stays
+/// below every real one (see `fits16`); `dp_ext_ad` uses it only then
+const N16: i16 = -16384;
+
+#[derive(Default)]
+struct AdBuf16 {
+    qpad: Vec<u8>,
+    rlo: Vec<usize>,
+    rhi: Vec<usize>,
+    rrev: Vec<u8>,
+    h0: Vec<i16>,
+    h1: Vec<i16>,
+    h2: Vec<i16>,
+    ea: Vec<i16>,
+    eb: Vec<i16>,
+    fa_p: Vec<i16>,
+    fb_p: Vec<i16>,
+    fa_c: Vec<i16>,
+    fb_c: Vec<i16>,
+    rmax: Vec<i32>,
+    rarg: Vec<usize>,
+    tb: Vec<u8>,
+    toff: Vec<usize>,
+    tlo: Vec<usize>,
+    ops: Vec<(u8, u32)>,
+}
+
+thread_local! {
+    static AD_BUF16: std::cell::Cell<AdBuf16> = std::cell::Cell::new(AdBuf16::default());
+}
+
+const PAD16: usize = 32;
+static EXT_CHUNK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EXT_CHUNK", "").map_or(true, |v| v != "0"));
+static EXT16: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_EXT16", "").map_or(true, |v| v != "0"));
+
+/// whether the 16-bit extension is exact for these lengths and costs
+fn fits16(n: usize, m: usize, sc: &Score) -> bool {
+    // N16 minus a gap open per step stays above the 16-bit minimum; N16 plus a match per step stays
+    // below the lowest real value (mismatches or gap extensions all the way, one gap open)
+    let l = (n + m + 2) as i64;
+    let open = (sc.q + sc.e).max(sc.q2 + sc.e2).max(sc.b) as i64;
+    let step = sc.b.max(sc.e).max(sc.e2) as i64;
+    *EXT16 && l * open < 16000 && l * (sc.a as i64 + step) + open < 16000
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dp_ext_ad16_avx2(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
+    dp_ext_ad_impl16(q, r, sc, n, m, full, w, ext)
+}
+
+#[inline(always)]
+fn dp_ext_ad_impl16(q: &[u8], r: &[u8], sc: &Score, n: usize, m: usize, full: bool, w: i64, ext: bool) -> (i32, usize, usize, Vec<(u8, u32)>) {
+    // rows that exist and their band, as in dp_in
+    let nrow = if ext { n.min(m + w as usize) } else { n };
+    let mut bf = AD_BUF16.with(|c| c.take());
+    let mut rlo = std::mem::take(&mut bf.rlo);
+    let mut rhi = std::mem::take(&mut bf.rhi);
+    rlo.clear();
+    rhi.clear();
+    for i in 0..=nrow {
+        if full {
+            rlo.push(0);
+            rhi.push(m);
+            continue;
+        }
+        let c = if ext { i as i64 } else { (i as i64 * m as i64) / n.max(1) as i64 };
+        rlo.push((c - w).max(0) as usize);
+        rhi.push(((c + w).min(m as i64)) as usize);
+    }
+    let row_hi = |i: usize| rhi[i];
+    // the rows of anti-diagonal t are those with i + lo(i) <= t <= i + hi(i); both bounds grow with t
+    let (mut pa, mut pb) = (0usize, 0usize);
+    let (oe1, oe2, e_1, e_2) = ((sc.q + sc.e) as i16, (sc.q2 + sc.e2) as i16, sc.e as i16, sc.e2 as i16);
+    let (sa, sb) = (sc.a as i16, -sc.b as i16);
+    let mut rrev = std::mem::take(&mut bf.rrev);
+    rrev.clear();
+    rrev.extend(r.iter().rev().copied());
+    rrev.extend_from_slice(&[b'N'; PAD16]);
+    let mut qpad = std::mem::take(&mut bf.qpad);
+    qpad.clear();
+    qpad.extend_from_slice(q);
+    qpad.extend_from_slice(&[b'N'; PAD16]);
+    // arrays indexed by i + 1 (index 0 is the neighbour of row 0)
+    let sz = nrow + 3;
+    let mut h0 = std::mem::take(&mut bf.h0);
+    h0.clear();
+    h0.resize(sz + PAD16, N16);
+    let mut h1 = std::mem::take(&mut bf.h1);
+    h1.clear();
+    h1.resize(sz + PAD16, N16);
+    let mut h2 = std::mem::take(&mut bf.h2);
+    h2.clear();
+    h2.resize(sz + PAD16, N16);
+    let mut ea = std::mem::take(&mut bf.ea);
+    ea.clear();
+    ea.resize(sz + PAD16, N16);
+    let mut eb = std::mem::take(&mut bf.eb);
+    eb.clear();
+    eb.resize(sz + PAD16, N16);
+    let mut fa_p = std::mem::take(&mut bf.fa_p);
+    fa_p.clear();
+    fa_p.resize(sz + PAD16, N16);
+    let mut fb_p = std::mem::take(&mut bf.fb_p);
+    fb_p.clear();
+    fb_p.resize(sz + PAD16, N16);
+    let mut fa_c = std::mem::take(&mut bf.fa_c);
+    fa_c.clear();
+    fa_c.resize(sz + PAD16, N16);
+    let mut fb_c = std::mem::take(&mut bf.fb_c);
+    fb_c.clear();
+    fb_c.resize(sz + PAD16, N16);
+    // per row: best h and its first column
+    let mut rmax = std::mem::take(&mut bf.rmax);
+    rmax.clear();
+    rmax.resize(nrow + 1 + PAD16, NEG);
+    let mut rarg = std::mem::take(&mut bf.rarg);
+    rarg.clear();
+    rarg.resize(nrow + 1 + PAD16, 0);
+    let mut tb = std::mem::take(&mut bf.tb);
+    tb.clear();
+    let mut toff = std::mem::take(&mut bf.toff);
+    toff.clear();
+    let mut tlo = std::mem::take(&mut bf.tlo);
+    tlo.clear();
+    let (mut best, mut bi, mut bj) = (0i32, 0usize, 0usize);
+    let mut rbest = 0i32;
+    let mut next_row = 0usize; // first row not yet summarised
+    let mut stop = false;
+    let tmax = nrow + m;
+    for t in 0..=tmax {
+        while pa <= nrow && pa + rhi[pa] < t {
+            pa += 1;
+        }
+        while pb < nrow && pb + 1 + rlo[pb + 1] <= t {
+            pb += 1;
+        }
+        let (ilo, ihi) = (pa, pb);
+        toff.push(tb.len());
+        tlo.push(ilo);
+        if ilo <= ihi {
+            let base = tb.len();
+            tb.resize(base + ihi - ilo + 1, 0);
+            // cells with i >= 1 and j >= 1: one vectorisable loop
+            let vlo = ilo.max(1);
+            let vhi = ihi.min(t.saturating_sub(1));
+            if vlo <= vhi && t >= 2 {
+                let len = vhi - vlo + 1;
+                let k0 = m + vlo - t; // r[t - i - 1] = rrev[m - t + i]
+                if *EXT_CHUNK {
+                    // whole blocks of 16 cells, so the loop has no scalar remainder: the cells past the
+                    // end of the anti-diagonal are computed into the padding and then set back to the
+                    // value outside the band, which they held before
+                    let len16 = len.div_ceil(16) * 16;
+                    tb.resize((base + vlo - ilo + len16).max(base + ihi - ilo + 1), 0);
+                    for c in (0..len16).step_by(16) {
+                        let at = vlo + c;
+                        let qs: &[u8; 16] = qpad[at - 1..at + 15].try_into().unwrap();
+                        let rs: &[u8; 16] = rrev[k0 + c..k0 + c + 16].try_into().unwrap();
+                        let hd: [i16; 16] = h0[at..at + 16].try_into().unwrap();
+                        let hu: [i16; 16] = h1[at..at + 16].try_into().unwrap();
+                        let hl: [i16; 16] = h1[at + 1..at + 17].try_into().unwrap();
+                        let fap: [i16; 16] = fa_p[at..at + 16].try_into().unwrap();
+                        let fbp: [i16; 16] = fb_p[at..at + 16].try_into().unwrap();
+                        let ear: &mut [i16; 16] = (&mut ea[at + 1..at + 17]).try_into().unwrap();
+                        let ebr: &mut [i16; 16] = (&mut eb[at + 1..at + 17]).try_into().unwrap();
+                        let mut nf1v = [0i16; 16];
+                        let mut nf2v = [0i16; 16];
+                        let mut hov = [0i16; 16];
+                        let mut tbv = [0u8; 16];
+                        for x in 0..16 {
+                            let (o1, x1) = (hu[x] - oe1, fap[x] - e_1);
+                            let (o2, x2) = (hu[x] - oe2, fbp[x] - e_2);
+                            let mut tt = ((x1 > o1) as u8) << 5 | ((x2 > o2) as u8) << 6;
+                            let (nf1, nf2) = (o1.max(x1), o2.max(x2));
+                            let (p1, y1) = (hl[x] - oe1, ear[x] - e_1);
+                            let (p2, y2) = (hl[x] - oe2, ebr[x] - e_2);
+                            tt |= ((y1 > p1) as u8) << 3 | ((y2 > p2) as u8) << 4;
+                            let (e1, e2) = (p1.max(y1), p2.max(y2));
+                            let (a, b) = (qs[x], rs[x]);
+                            let sv = if a == b'N' || b == b'N' { -1 } else if a == b { sa } else { sb };
+                            let mut h = hd[x] + sv;
+                            let mut src = 0u8;
+                            if e1 > h { h = e1; src = 1; }
+                            if e2 > h { h = e2; src = 2; }
+                            if nf1 > h { h = nf1; src = 3; }
+                            if nf2 > h { h = nf2; src = 4; }
+                            ear[x] = e1;
+                            ebr[x] = e2;
+                            nf1v[x] = nf1;
+                            nf2v[x] = nf2;
+                            hov[x] = h;
+                            tbv[x] = tt | src;
+                        }
+                        fa_c[at + 1..at + 17].copy_from_slice(&nf1v);
+                        fb_c[at + 1..at + 17].copy_from_slice(&nf2v);
+                        h2[at + 1..at + 17].copy_from_slice(&hov);
+                        let tbo = base + at - ilo;
+                        tb[tbo..tbo + 16].copy_from_slice(&tbv);
+                    }
+                    let (e0, e1) = (vlo + 1 + len, vlo + 1 + len16);
+                    for v in [&mut ea, &mut eb, &mut fa_c, &mut fb_c, &mut h2] {
+                        v[e0..e1].fill(N16);
+                    }
+                    tb.truncate(base + ihi - ilo + 1);
+                } else {
+                let qs = &q[vlo - 1..vhi];
+                let rs = &rrev[k0..k0 + len];
+                // index i + 1 in the arrays; neighbours: up (i - 1) and diagonal (i - 1) at index i
+                let hd = &h0[vlo..vlo + len];
+                let hu = &h1[vlo..vlo + len];
+                let hl = &h1[vlo + 1..vlo + 1 + len];
+                let fap = &fa_p[vlo..vlo + len];
+                let fbp = &fb_p[vlo..vlo + len];
+                let ear = &mut ea[vlo + 1..vlo + 1 + len];
+                let ebr = &mut eb[vlo + 1..vlo + 1 + len];
+                let fac = &mut fa_c[vlo + 1..vlo + 1 + len];
+                let fbc = &mut fb_c[vlo + 1..vlo + 1 + len];
+                let ho = &mut h2[vlo + 1..vlo + 1 + len];
+                let tbo = &mut tb[base + vlo - ilo..base + vlo - ilo + len];
+                for x in 0..len {
+                    let (o1, x1) = (hu[x] - oe1, fap[x] - e_1);
+                    let (o2, x2) = (hu[x] - oe2, fbp[x] - e_2);
+                    let mut tt = ((x1 > o1) as u8) << 5 | ((x2 > o2) as u8) << 6;
+                    let (nf1, nf2) = (o1.max(x1), o2.max(x2));
+                    let (p1, y1) = (hl[x] - oe1, ear[x] - e_1);
+                    let (p2, y2) = (hl[x] - oe2, ebr[x] - e_2);
+                    tt |= ((y1 > p1) as u8) << 3 | ((y2 > p2) as u8) << 4;
+                    let (e1, e2) = (p1.max(y1), p2.max(y2));
+                    let (a, b) = (qs[x], rs[x]);
+                    let sv = if a == b'N' || b == b'N' { -1 } else if a == b { sa } else { sb };
+                    let mut h = hd[x] + sv;
+                    let mut src = 0u8;
+                    if e1 > h { h = e1; src = 1; }
+                    if e2 > h { h = e2; src = 2; }
+                    if nf1 > h { h = nf1; src = 3; }
+                    if nf2 > h { h = nf2; src = 4; }
+                    ear[x] = e1;
+                    ebr[x] = e2;
+                    fac[x] = nf1;
+                    fbc[x] = nf2;
+                    ho[x] = h;
+                    tbo[x] = tt | src;
+                }
+                }
+                let ho = &h2[vlo + 1..vlo + 1 + len];
+                {
+                let rm = &mut rmax[vlo..=vhi];
+                let ra = &mut rarg[vlo..=vhi];
+                for x in 0..len {
+                    if ho[x] as i32 > rm[x] {
+                        rm[x] = ho[x] as i32;
+                        ra[x] = t - vlo - x;
+                    }
+                }
+                }
+            }
+            // row 0 (i = 0, j = t) and column 0 (j = 0, i = t), as in the row-wise code
+            if ilo == 0 {
+                let j = t;
+                let (mut tt, h, e1, e2);
+                if j == 0 {
+                    h = 0;
+                    tt = 7u8;
+                    e1 = N16;
+                    e2 = N16;
+                } else {
+                    let hl = h1[1];
+                    let (o1, x1) = (hl - oe1, ea[1] - e_1);
+                    let (o2, x2) = (hl - oe2, eb[1] - e_2);
+                    tt = ((x1 > o1) as u8) << 3 | ((x2 > o2) as u8) << 4;
+                    e1 = o1.max(x1);
+                    e2 = o2.max(x2);
+                    let mut hh = N16;
+                    let mut src = 0u8;
+                    if e1 > hh { hh = e1; src = 1; }
+                    if e2 > hh { hh = e2; src = 2; }
+                    tt |= src;
+                    h = hh;
+                }
+                ea[1] = e1;
+                eb[1] = e2;
+                fa_c[1] = N16;
+                fb_c[1] = N16;
+                h2[1] = h;
+                tb[base] = tt;
+                if h as i32 > rmax[0] {
+                    rmax[0] = h as i32;
+                    rarg[0] = j;
+                }
+            }
+            if t >= 1 && ihi == t && t <= nrow {
+                let i = t;
+                let hprev = h1[i];
+                let (o1, x1) = (hprev - oe1, fa_p[i] - e_1);
+                let (o2, x2) = (hprev - oe2, fb_p[i] - e_2);
+                let mut tt = ((x1 > o1) as u8) << 5 | ((x2 > o2) as u8) << 6;
+                let (nf1, nf2) = (o1.max(x1), o2.max(x2));
+                let mut h = N16;
+                let mut src = 0u8;
+                // horizontal gaps do not exist in column 0; the diagonal neither
+                if N16 > h { h = N16; }
+                if nf1 > h { h = nf1; src = 3; }
+                if nf2 > h { h = nf2; src = 4; }
+                tt |= src;
+                ea[i + 1] = N16;
+                eb[i + 1] = N16;
+                fa_c[i + 1] = nf1;
+                fb_c[i + 1] = nf2;
+                h2[i + 1] = h;
+                tb[base + i - ilo] = tt;
+                if h as i32 > rmax[i] {
+                    rmax[i] = h as i32;
+                    rarg[i] = 0;
+                }
+            }
+            // the cell before this anti-diagonal's start is read by the next two as a neighbour outside the band
+            h2[ilo] = N16;
+            fa_c[ilo] = N16;
+            fb_c[ilo] = N16;
+        }
+        std::mem::swap(&mut h0, &mut h1);
+        std::mem::swap(&mut h1, &mut h2);
+        std::mem::swap(&mut fa_p, &mut fa_c);
+        std::mem::swap(&mut fb_p, &mut fb_c);
+        if !ext {
+            continue;
+        }
+        // rows whose last cell lies on this anti-diagonal are complete: the row-wise scan's bookkeeping
+        while next_row <= nrow && next_row + row_hi(next_row) <= t {
+            let i = next_row;
+            let hb = if i == n { rmax[i] + sc.end_bonus } else { rmax[i] };
+            // brca12: reaching the end must beat clipping (as minimap2 ksw2: mqe + end_bonus > max); a tie clips
+            if hb > best {
+                best = hb;
+                bi = i;
+                bj = rarg[i];
+            }
+            rbest = rbest.max(rmax[i]);
+            next_row += 1;
+            if rmax[i] < best - sc.zdrop {
+                stop = true;
+                break;
+            }
+        }
+        if stop || next_row > nrow {
+            break;
+        }
+    }
+    let score = if ext {
+        (if bi == n { best - sc.end_bonus } else { best }).max(rbest)
+    } else {
+        // the last anti-diagonal holds only (n, m); its H ended in h1 after the swaps
+        bi = n;
+        bj = m;
+        h1[n + 1] as i32
+    };
+    // traceback over the anti-diagonal layout
+    let mut ops = std::mem::take(&mut bf.ops);
+    ops.clear();
+    let (mut i, mut j) = (bi, bj);
+    let mut state = 0u8;
+    while i > 0 || j > 0 {
+        let tt = tb[toff[i + j] + i - tlo[i + j]];
+        match state {
+            0 => {
+                let src = tt & 7;
+                if src == 0 {
+                    let op = if q[i - 1] == r[j - 1] { b'=' } else { b'X' };
+                    ops.push((op, 1));
+                    i -= 1;
+                    j -= 1;
+                } else if src == 7 {
+                    break;
+                } else {
+                    state = src;
+                }
+            }
+            1 | 2 => {
+                ops.push((b'D', 1));
+                let extd = tt & (1 << (state + 2)) != 0;
+                j -= 1;
+                if !extd { state = 0; }
+            }
+            _ => {
+                ops.push((b'I', 1));
+                let extd = tt & (1 << (state + 2)) != 0;
+                i -= 1;
+                if !extd { state = 0; }
+            }
+        }
+    }
+    ops.reverse();
+    let mut out: Vec<(u8, u32)> = vec![];
+    for &(op, l) in ops.iter() {
+        push(&mut out, op, l);
+    }
+    bf.rlo = rlo;
+    bf.rhi = rhi;
+    bf.rrev = rrev;
+    bf.h0 = h0;
+    bf.h1 = h1;
+    bf.h2 = h2;
+    bf.ea = ea;
+    bf.eb = eb;
+    bf.fa_p = fa_p;
+    bf.fb_p = fb_p;
+    bf.fa_c = fa_c;
+    bf.fb_c = fb_c;
+    bf.rmax = rmax;
+    bf.rarg = rarg;
+    bf.tb = tb;
+    bf.toff = toff;
+    bf.tlo = tlo;
+    bf.ops = ops;
+    bf.qpad = qpad;
+    AD_BUF16.with(|c| c.set(bf));
+    (score, bi, bj, out)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dp_in(q: &[u8], r: &[u8], sc: &Score, ext: bool, n: usize, m: usize, full: bool, w: i64, hp: &mut Vec<i32>, hc: &mut Vec<i32>, f1: &mut Vec<i32>, f2: &mut Vec<i32>, tb: &mut Vec<u8>, lo_v: &mut Vec<usize>, off: &mut Vec<usize>) -> (i32, usize, usize, Vec<(u8, u32)>) {
     if *EXT_AD && !FORCE_ROWS.with(|c| c.get()) {
@@ -2213,6 +2801,36 @@ fn dp_in(q: &[u8], r: &[u8], sc: &Score, ext: bool, n: usize, m: usize, full: bo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_index_runs_match_sorted_kmers() {
+        // every k-mer of a window gives the same positions, in order, as all k-mers sorted
+        let mut x = 12345u64;
+        let mut seq: Vec<u8> = (0..2200)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b"ACGTacgtN"[(x >> 33) as usize % 9]
+            })
+            .collect();
+        seq.extend_from_slice(&b"ACGTACGTAC".repeat(30));
+        let idx = Index::new_small(vec![String::new()], vec![seq.clone()], Opts::sr_single());
+        let mut all: Vec<(u64, u32)> = vec![];
+        kmers(&seq.to_ascii_uppercase(), 15, |k, i| all.push((k, i as u32)));
+        all.sort_unstable();
+        let mut i = 0;
+        while i < all.len() {
+            let mut j = i;
+            while j < all.len() && all[j].0 == all[i].0 {
+                j += 1;
+            }
+            let (st, n) = idx.map.get(all[i].0).unwrap();
+            let got: Vec<u32> = idx.pos[st as usize..(st + n) as usize].iter().map(|p| p.1).collect();
+            let want: Vec<u32> = all[i..j].iter().map(|p| p.1).collect();
+            assert_eq!(got, want);
+            i = j;
+        }
+        assert_eq!(idx.pos.len(), all.len());
+    }
+
     use super::*;
 
     #[test]
@@ -2261,5 +2879,41 @@ fn occ_limit(max_occ: usize) -> usize {
     match OCC_CAP.get() {
         0 => l,
         c => l.min(c),
+    }
+}
+
+#[cfg(test)]
+mod small_for_tests {
+    use super::*;
+    #[test]
+    fn small_for_maps_like_the_whole_window() {
+        let mut x = 7u64;
+        let mut rnd = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x >> 33
+        };
+        for t in 0..200 {
+            let mut seq: Vec<u8> = (0..2150).map(|_| b"ACGT"[rnd() as usize % 4]).collect();
+            // repeats inside the window: copies of a stretch
+            if t % 3 == 0 {
+                let c: Vec<u8> = seq[300..420].to_vec();
+                seq[900..1020].copy_from_slice(&c);
+                seq[1500..1620].copy_from_slice(&c);
+            }
+            if t % 5 == 0 {
+                seq[700] = b'N';
+            }
+            let a = (rnd() as usize) % 1900;
+            let mut q: Vec<u8> = seq[a..a + 150].to_vec();
+            for _ in 0..(t % 6) {
+                let i = rnd() as usize % q.len();
+                q[i] = b"ACGTN"[rnd() as usize % 5];
+            }
+            let q = if t % 2 == 0 { revcomp(&q) } else { q };
+            let full = Index::new(vec![String::new()], vec![seq.clone()], Opts::sr_single());
+            let part = Index::small_for(&seq, Opts::sr_single(), &q);
+            let (h1, h2) = (full.map(&q), part.map(&q));
+            assert_eq!(format!("{h1:?}"), format!("{h2:?}"), "case {t}");
+        }
     }
 }

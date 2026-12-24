@@ -46,40 +46,74 @@ pub fn backoff(k: u32) -> u64 {
 /// next n FASTQ records (name = header up to first space, /1 /2 stripped); I/O errors are returned
 pub fn read_fq_res(r: &mut dyn BufRead, n: usize) -> std::io::Result<Vec<Fq>> {
     let mut out = Vec::with_capacity(n);
-    let mut l = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-    for _ in 0..n {
-        for (i, x) in l.iter_mut().enumerate() {
-            x.clear();
-            if r.read_until(b'\n', x)? == 0 {
-                if i == 0 {
-                    return Ok(out);
-                }
-                return Err(bad(format!("FASTQ ends in the middle of a record (record {}); the file is truncated", out.len() + 1)));
-            }
-            while x.last().map_or(false, |c| *c == b'\n' || *c == b'\r') {
-                x.pop();
-            }
-            if i == 0 && x.first() != Some(&b'@') {
-                return Err(bad(format!("not a FASTQ file: record {} does not start with '@'", out.len() + 1)));
-            }
-        }
-        if l[2].first() != Some(&b'+') {
-            return Err(bad(format!("not a FASTQ record (record {}): the third line must start with '+'", out.len() + 1)));
-        }
-        let h = &l[0][1..];
-        let e = h.iter().position(|&c| c == b' ' || c == b'\t').unwrap_or(h.len());
-        let mut nm = &h[..e];
-        if nm.len() > 2 && nm[nm.len() - 2] == b'/' {
-            nm = &nm[..nm.len() - 2];
-        }
-        let seq: Vec<u8> = l[1].iter().map(|b| b.to_ascii_uppercase()).collect();
-        let qual: Vec<u8> = l[3].iter().map(|q| q.saturating_sub(33)).collect();
-        if qual.len() != seq.len() {
-            return Err(bad(format!("FASTQ record {}: sequence and quality have different lengths", out.len() + 1)));
-        }
-        out.push(Fq { name: String::from_utf8_lossy(nm).into_owned(), seq, qual });
-    }
+    read_fq_into(r, n, &mut out)?;
     Ok(out)
+}
+
+/// read_fq_res into the records of an earlier batch: their buffers are filled again in place, so a
+/// run allocates its records once instead of three buffers per read (and frees none until the end)
+pub fn read_fq_into(r: &mut dyn BufRead, n: usize, out: &mut Vec<Fq>) -> std::io::Result<()> {
+    let (mut hd, mut plus) = (Vec::new(), Vec::new());
+    let chomp = |x: &mut Vec<u8>| {
+        while x.last().is_some_and(|c| *c == b'\n' || *c == b'\r') {
+            x.pop();
+        }
+    };
+    let mut k = 0usize;
+    let res = (|| {
+        while k < n {
+            hd.clear();
+            if r.read_until(b'\n', &mut hd)? == 0 {
+                return Ok(());
+            }
+            chomp(&mut hd);
+            if hd.first() != Some(&b'@') {
+                return Err(bad(format!("not a FASTQ file: record {} does not start with '@'", k + 1)));
+            }
+            if k == out.len() {
+                out.push(Fq { name: String::new(), seq: Vec::new(), qual: Vec::new() });
+            }
+            let f = &mut out[k];
+            let trunc = || bad(format!("FASTQ ends in the middle of a record (record {}); the file is truncated", k + 1));
+            f.seq.clear();
+            if r.read_until(b'\n', &mut f.seq)? == 0 {
+                return Err(trunc());
+            }
+            chomp(&mut f.seq);
+            plus.clear();
+            if r.read_until(b'\n', &mut plus)? == 0 {
+                return Err(trunc());
+            }
+            f.qual.clear();
+            if r.read_until(b'\n', &mut f.qual)? == 0 {
+                return Err(trunc());
+            }
+            chomp(&mut f.qual);
+            if plus.first() != Some(&b'+') {
+                return Err(bad(format!("not a FASTQ record (record {}): the third line must start with '+'", k + 1)));
+            }
+            let h = &hd[1..];
+            let e = h.iter().position(|&c| c == b' ' || c == b'\t').unwrap_or(h.len());
+            let mut nm = &h[..e];
+            if nm.len() > 2 && nm[nm.len() - 2] == b'/' {
+                nm = &nm[..nm.len() - 2];
+            }
+            f.seq.make_ascii_uppercase();
+            f.qual.iter_mut().for_each(|q| *q = q.saturating_sub(33));
+            if f.qual.len() != f.seq.len() {
+                return Err(bad(format!("FASTQ record {}: sequence and quality have different lengths", k + 1)));
+            }
+            f.name.clear();
+            match std::str::from_utf8(nm) {
+                Ok(v) => f.name.push_str(v),
+                Err(_) => f.name.push_str(&String::from_utf8_lossy(nm)),
+            }
+            k += 1;
+        }
+        Ok(())
+    })();
+    out.truncate(k);
+    res
 }
 
 /// open_reader that reports a missing or unreadable file instead of aborting
@@ -104,7 +138,7 @@ impl PairedFq {
         PairedFq { paths: [r1.to_string(), r2.to_string()], rd: None, done: 0 }
     }
 
-    fn try_batch(&mut self, n: usize) -> std::io::Result<(Vec<Fq>, Vec<Fq>)> {
+    fn try_batch_into(&mut self, n: usize, b1: &mut Vec<Fq>, b2: &mut Vec<Fq>) -> std::io::Result<()> {
         if self.rd.is_none() {
             let mut a = try_open_reader(&self.paths[0])?;
             let mut b = try_open_reader(&self.paths[1])?;
@@ -122,12 +156,13 @@ impl PairedFq {
         let [a, b] = self.rd.as_mut().unwrap();
         // R1 and R2 are decompressed side by side (gzip cannot be split; one thread per file halves
         // the reading time: 10.9 million pairs 31.5 s -> see CHANGELOG). Same records as before.
-        let (b1, b2) = std::thread::scope(|sc| {
-            let h = sc.spawn(|| read_fq_res(&mut **b, n));
-            let b1 = read_fq_res(&mut **a, n);
-            (b1, h.join().unwrap_or_else(|_| Err(std::io::Error::other("R2 reader failed"))))
+        let (r1, r2) = std::thread::scope(|sc| {
+            let h = sc.spawn(|| read_fq_into(&mut **b, n, b2));
+            let r1 = read_fq_into(&mut **a, n, b1);
+            (r1, h.join().unwrap_or_else(|_| Err(std::io::Error::other("R2 reader failed"))))
         });
-        let (b1, b2) = (b1?, b2?);
+        r1?;
+        r2?;
         if b1.len() != b2.len() {
             return Err(bad(format!("R1 and R2 hold different numbers of reads (after {} pairs)", self.done + b1.len().min(b2.len()) as u64)));
         }
@@ -136,17 +171,24 @@ impl PairedFq {
             self.done -= b1.len() as u64;
             return Err(std::io::Error::other("injected test fault (PJALIGN_TEST_IO_FAULT)"));
         }
-        Ok((b1, b2))
+        Ok(())
     }
 
     /// next batch of up to n pairs; empty at the end of the input. A short I/O error (a disconnecting
     /// drive) is bridged by reopening both files; wrong content or giving up is returned as an error.
     pub fn batch(&mut self, n: usize) -> std::io::Result<(Vec<Fq>, Vec<Fq>)> {
+        let (mut b1, mut b2) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        self.batch_into(n, &mut b1, &mut b2)?;
+        Ok((b1, b2))
+    }
+
+    /// batch() into the records of an earlier batch (their buffers are reused)
+    pub fn batch_into(&mut self, n: usize, b1: &mut Vec<Fq>, b2: &mut Vec<Fq>) -> std::io::Result<()> {
         let tries = io_retries();
         let mut attempt = 0;
         loop {
-            match self.try_batch(n) {
-                Ok(x) => return Ok(x),
+            match self.try_batch_into(n, b1, b2) {
+                Ok(()) => return Ok(()),
                 Err(e) => {
                     if permanent(&e) || e.kind() == std::io::ErrorKind::UnexpectedEof {
                         return Err(std::io::Error::new(e.kind(), format!("{} / {}: {e}", self.paths[0], self.paths[1])));

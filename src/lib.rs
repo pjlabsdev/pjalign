@@ -4,12 +4,14 @@
 //!   alignment with two-piece affine gap costs, minimap2 presets (sr, hifi, asm5, asm10).
 //! - [`targeted`]: whole-genome read pairs aligned to target regions of a reference, with a read
 //!   filter of genome-unique 31-mers, decoys for paralogous loci, mate rescue and minimap2-style MAPQ.
+//! - [`genome`]: minimizer index of the whole reference; unsure pairs that fit elsewhere better are left out.
 //! - [`sam`]: records, duplicate marking, SAM and BAM output.
 //! - [`fastq`]: paired FASTQ input that survives I/O errors.
 //!
 //! The result does not depend on the processor or the number of threads.
 pub mod aln;
 pub mod fastq;
+pub mod genome;
 pub mod sam;
 pub mod targeted;
 
