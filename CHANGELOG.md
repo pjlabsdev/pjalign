@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- More haplotypes for `--variants`: docs/befehle.md and validation/haplotypes_hprc.tsv give the stretches
+  of ten people of the Human Pangenome Reference Consortium (neither HG002 nor CHM13 is among them) to add
+  to the alternate contigs of GRCh38. The code is unchanged but for this: the file may be gzip. Counted by
+  both ends, the hard set by the start:
+
+  | set | haplotypes | correct, MAPQ >= 20 | confidently wrong | not aligned | from elsewhere, MAPQ >= 20 |
+  |---|---|---|---|---|---|
+  | HG002 | alternate contigs | 1,219,751 | 769 | 919 | 0 |
+  | | and ten people | 1,221,800 | 524 | 550 | 0 |
+  | | and 26 people | 1,221,110 | 529 | 555 | 0 |
+  | | minimap2 | 1,218,089 | 2,107 | 719 | 0 |
+  | CHM13 | alternate contigs | 1,218,342 | 676 | 942 | 4 |
+  | | and ten people | 1,218,193 | 537 | 864 | 6 |
+  | | and 26 people | 1,217,837 | 553 | 850 | 6 |
+  | | minimap2 | 1,212,809 | 2,632 | 1,307 | 1 |
+  | hard set | alternate contigs | 1,246,412 | 8 | 145 | 0 |
+  | | and ten people | 1,245,633 | 4 | 140 | 0 |
+  | | minimap2 | 1,247,419 | 46 | 110 | 3 |
+
 - `pjalign-validate simulate --ends` and `eval --ends`: reads of an assembled genome are judged by both
   ends, not by the start alone (validation/README.md). About half of the confident errors of pjalign on
   the two real genomes were reads whose clipped start lies in an insertion; their aligned bases are at the
