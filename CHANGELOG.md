@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--variants`: the prepared haplotypes are kept in `REF.pjalign-kmers.haplotypes`, with a checksum of the
+  variants, the regions and the reference. Start with the alternate contigs and the ten people from the
+  second run on 40 -> 4 s, HG002 set (0.62 million pairs, 4 threads) 174 -> 139 s; output byte-identical.
 - A read in a tandem repeat often fits as well some copies of the unit further. The lead over the best
   such place, with both ends more than 20 bases off and at most 600 bases away, now limits the MAPQ
   (`PJALIGN_SHIFT_DIV`: scores per 6 of MAPQ, 8 with `--variants`, 4 without; 0: off). Counted by both ends,
