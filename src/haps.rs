@@ -5,7 +5,7 @@
 //! The alignment that is written out is always the one to the reference.
 
 use crate::aln;
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
 
 /// length of the stretches that are compared to leave out repeated haplotypes
 const D: usize = 120;
@@ -20,6 +20,8 @@ fn num(name: &str, d: f32) -> f32 {
     crate::switch(name, "").ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
+/// the same stretch at most this far from a place it was seen on adds nothing
+const SAME: i64 = 5000;
 /// places this far below the best score of the read are left as they are
 const REACH: i32 = 60;
 
@@ -104,11 +106,11 @@ impl Haps {
                 once.entry(k).and_modify(|v| v.0 = u32::MAX).or_insert((t as u32, i as u32, rev));
             });
         }
-        let mut seen: AHashSet<u64> = AHashSet::new();
-        for s in targets {
-            stretch_hashes(s, |_, h| {
-                seen.insert(h);
-            });
+        // stretches with the places of the targets they lie on: the same sequence at another place, as
+        // on a haplotype without the genes between two copies, is one of its own
+        let mut seen: AHashMap<u64, Vec<(u32, i64)>> = AHashMap::new();
+        for (t, s) in targets.iter().enumerate() {
+            stretch_hashes(s, |i, h| seen.entry(h).or_default().push((t as u32, i as i64)));
         }
         let (mut names, mut seqs, mut from, mut lifts) = (vec![], vec![], vec![], vec![]);
         for p in pieces {
@@ -138,8 +140,12 @@ impl Haps {
             });
             // stretches that neither the targets nor an earlier haplotype have, with flanks
             let mut runs: Vec<(usize, usize)> = vec![];
+            let lift = Lift { target: target as usize, anchors: a };
             stretch_hashes(&p, |i, h| {
-                if seen.insert(h) {
+                let Some((at, _)) = lift.at(i as u32) else { return };
+                let v = seen.entry(h).or_default();
+                if v.iter().all(|&(t, x)| t != target || (x - at).abs() > SAME) {
+                    v.push((target, at));
                     let (b, e) = (i.saturating_sub(FLANK), (i + D + FLANK).min(p.len()));
                     match runs.last_mut() {
                         Some(r) if b <= r.1 => r.1 = e,
@@ -152,7 +158,7 @@ impl Haps {
                 seqs.push(p[b..e].to_vec());
                 from.push((lifts.len(), b as u32));
             }
-            lifts.push(Lift { target: target as usize, anchors: a });
+            lifts.push(lift);
         }
         let opts = aln::Opts { win: 11, chain_ratio: num("PJALIGN_HAPS_RATIO", 0.8), max_occ: num("PJALIGN_HAPS_OCC", 50.0) as usize, max_align: num("PJALIGN_HAPS_ALIGN", 12.0) as usize, memo: false, ..aln::Opts::sr() };
         Haps { idx: aln::Index::new(names, seqs, opts), from, lifts }
@@ -269,6 +275,40 @@ mod tests {
                 assert!(h[0].r_st >= 2200 && h[0].r_en <= 2350);
                 assert!(h.len() < 2 || h[1].score < 280);
             }
+        }
+    }
+
+    #[test]
+    fn the_same_haplotype_sequence_counts_at_every_place_it_lies_on() {
+        let mut x = 5u64;
+        let mut dna = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    b"ACGT"[(x >> 33) as usize & 3]
+                })
+                .collect()
+        };
+        let other = |b: u8| if b == b'A' { b'C' } else { b'A' };
+        // two copies of 600 bases; one haplotype has the changed copy at the first place, one at the second
+        let mut t = dna(30_000);
+        let copy: Vec<u8> = t[4000..4600].to_vec();
+        t[20_000..20_600].copy_from_slice(&copy);
+        let mut changed = copy.clone();
+        for i in 0..6 {
+            changed[210 + 22 * i] = other(changed[210 + 22 * i]);
+        }
+        let (mut a, mut b) = (t.clone(), t.clone());
+        a[4000..4600].copy_from_slice(&changed);
+        b[20_000..20_600].copy_from_slice(&changed);
+        let idx = aln::Index::new(vec!["t".into()], vec![t.clone()], aln::Opts::sr());
+        let r = &changed[200..350];
+        for (pieces, places) in [(vec![a.clone()], vec![4200]), (vec![a, b], vec![4200, 20_200])] {
+            let mut h = idx.map(r);
+            Haps::build(&pieces, std::slice::from_ref(&t)).raise(&idx, r, &mut h);
+            let mut top: Vec<usize> = h.iter().filter(|z| z.score == 300).map(|z| z.r_st).collect();
+            top.sort();
+            assert_eq!(top, places);
         }
     }
 }

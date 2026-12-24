@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Fewer confidently wrong reads with `--variants`, checked on a second genome (CHM13, below):
+  - The same haplotype sequence can lie at two places, as on a haplotype without the genes between two
+    copies. It counted at the first one only; now at each.
+  - A place that only the haplotypes prefer, while the targets themselves fit the pair better
+    elsewhere, needs a lead of 45 points for MAPQ 20 (`PJALIGN_HAPS_DIV`, 14).
+- The lead over the best place outside the targets limits the MAPQ as the lead inside them does, and a
+  proper pair there counts its bonus against two mates apart (`PJALIGN_G_LEAD=0`: off).
+- All reads of the regions. Nothing was set on CHM13 except the rule for places outside the targets,
+  which came from five pairs of an L1 copy 4 kb beyond a region.
+
+  | set | version | correct, MAPQ >= 20 | confidently wrong | not aligned | from elsewhere, MAPQ >= 20 | < 20 |
+  |---|---|---|---|---|---|---|
+  | HG002, 1,247,376 reads | `--variants` | 1,219,656 | 1,681 | 950 | 0 | 122 |
+  | | without | 1,217,528 | 2,546 | 3,624 | 0 | 71 |
+  | | minimap2 | 1,217,225 | 2,971 | 719 | 0 | 33 |
+  | CHM13, 1,244,869 reads | `--variants` | 1,218,250 | 1,637 | 971 | 4 | 126 |
+  | | without | 1,211,689 | 3,109 | 5,121 | 4 | 85 |
+  | | minimap2 | 1,211,923 | 3,518 | 1,307 | 1 | 56 |
+  | hard set, 1,268,030 reads | `--variants` | 1,247,035 | 9 | 145 | 0 | 40 |
+  | | without | 1,248,667 | 9 | 169 | 0 | 24 |
+  | | minimap2 | 1,247,419 | 46 | 110 | 3 | 20 |
+
+  The hard set is simulated from the reference, where other haplotypes can only add doubt. BRCA1/2
+  unchanged.
 - `--variants FILE.fa`: known haplotypes of the regions (docs/befehle.md). They serve the read filter
   (a read of an allele far from the reference had no 31-mers of the regions and was left out) and the
   choice between copies: the score of a pair on a haplotype counts for the place of the reference that
