@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A read in a tandem repeat often fits as well some copies of the unit further. The lead over the best
+  such place, with both ends more than 20 bases off and at most 600 bases away, now limits the MAPQ
+  (`PJALIGN_SHIFT_DIV`: scores per 6 of MAPQ, 8 with `--variants`, 4 without; 0: off). Counted by both ends,
+  the hard set by the start; `--variants` with the alternate contigs and the ten people:
+
+  | set | | correct, MAPQ >= 20 | confidently wrong | minimap2: correct | wrong |
+  |---|---|---|---|---|---|
+  | HG002 | `--variants` | 1,221,800 -> 1,221,304 | 524 -> 305 | 1,218,089 | 2,107 |
+  | | without | 1,218,333 -> 1,218,138 | 1,774 -> 1,704 | | |
+  | CHM13 | `--variants` | 1,218,193 -> 1,217,769 | 537 -> 292 | 1,212,809 | 2,632 |
+  | | without | 1,212,520 -> 1,212,402 | 2,324 -> 2,249 | | |
+  | hard set | `--variants` | 1,245,633 -> 1,245,261 | 4 -> 2 | 1,247,419 | 46 |
+  | | without | 1,248,667 -> 1,248,448 | 9 -> 7 | | |
+
+  With 4 and `--variants`: 352 and 357 wrong ones on HG002 and CHM13, 193 and 207 more correct ones.
+  Placement is unchanged, only MAPQ. BRCA1/2 set identical.
 - More haplotypes for `--variants`: docs/befehle.md and validation/haplotypes_hprc.tsv give the stretches
   of ten people of the Human Pangenome Reference Consortium (neither HG002 nor CHM13 is among them) to add
   to the alternate contigs of GRCh38. The code is unchanged but for this: the file may be gzip. Counted by
