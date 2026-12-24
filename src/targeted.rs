@@ -753,6 +753,8 @@ pub struct Hit {
     pub raise: i32,
     /// the place was found or raised by a known haplotype
     pub by_hap: bool,
+    /// alignment score on the target itself
+    pub score: i32,
 }
 
 /// One mate's alignment as a record: soft clips, M/I/D CIGAR, position on the chromosome
@@ -774,7 +776,7 @@ pub fn to_hit(h: &aln::Hit, qlen: usize, targets: &[Target], tids: &AHashMap<Str
         push(l, match op { b'=' | b'X' => 'M', b'I' => 'I', _ => 'D' });
     }
     push((qlen - lead - (h.q_en - h.q_st)) as u32, 'S');
-    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32, score_mapq: mapq, raise: h.raise, by_hap: h.by_hap }
+    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32, score_mapq: mapq, raise: h.raise, by_hap: h.by_hap, score: h.score - h.raise }
 }
 
 /// mapping quality in the manner of minimap2 (sr): the best score against the best competing score on
@@ -850,6 +852,15 @@ static G_ALONE_MIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate
 /// and has this many 61-mers of the targets alone
 static G_ALONE61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_ALONE61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static G_ALONE_MQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_ALONE_MQ", "").map_or(true, |v| v != "0"));
+/// scores per 6.02 of MAPQ for the lead over a shifted place in the same repeat (0 = off);
+/// without it 8 with known haplotypes, 4 without
+static SHIFT_DIV: std::sync::LazyLock<Option<f64>> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SHIFT_DIV", "").ok().and_then(|v| v.parse().ok()));
+/// shared 12-mers of a shifted place
+static SHIFT_K: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SHIFT_K", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+/// only reads with at least this MAPQ
+static SHIFT_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SHIFT_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+const SHIFT_MIN: i64 = 20;
+const SHIFT_REACH: i64 = 600;
 static G_LEAD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LEAD", "").map_or(true, |v| v != "0"));
 /// scores per 6.02 of MAPQ (as MATE_DIV) for a pair whose place only the haplotypes prefer
 static HAPS_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(14.0));
@@ -1657,7 +1668,35 @@ impl Panel {
                 }
             }
         }
+        let shift_div = SHIFT_DIV.unwrap_or(if self.haps.is_some() { 8.0 } else { 4.0 });
+        if shift_div > 0.0 {
+            for (h, f) in [(&mut h1, x), (&mut h2, y)] {
+                if let Some(z) = h.iter_mut().find(|z| !z.supp && z.mapq >= *SHIFT_MQ) {
+                    if let Some(lead) = self.shifted(&f.seq, z) {
+                        z.mapq = z.mapq.min((6.02 * lead.max(0) as f64 / shift_div + 0.499).min(60.0) as u8);
+                    }
+                }
+            }
+        }
         pair_records(x.name.as_bytes(), x, y, &h1, &h2, &self.names)
+    }
+
+    /// `shift_lead` of a placed read
+    fn shifted(&self, seq: &[u8], z: &Hit) -> Option<i32> {
+        let (t, tg) = self.targets[..self.n_targets].iter().enumerate().find(|(i, t)| self.tids[&t.chrom] == z.tid && z.pos >= t.start && z.end <= t.start + self.idx.seqs[*i].len() as u64)?;
+        let r = &self.idx.seqs[t];
+        let rc;
+        let q = if z.rev {
+            rc = aln::revcomp(seq);
+            &rc[..]
+        } else {
+            seq
+        };
+        let clip = |c: Option<&(u32, char)>| c.filter(|c| c.1 == 'S').map_or(0, |c| c.0 as i64);
+        let ds = (z.pos - tg.start) as i64 - clip(z.cigar.first());
+        let de = (z.end - tg.start) as i64 + clip(z.cigar.last()) - q.len() as i64;
+        let sc = &self.idx.opts.sc;
+        shift_lead(q, r, (ds, de), z.score - 2 * sc.end_bonus, sc)
     }
 
     /// a confident pair with differences to the targets and few 61-mers of the targets alone: one
@@ -1973,6 +2012,73 @@ impl Panel {
     }
 }
 
+/// lead of a read's place (diagonals of its two ends on `r`, score `own`) over the best other one close
+/// by, with both ends more than SHIFT_MIN bases off: in a tandem repeat a read often fits as well some
+/// copies further. None: no other place
+fn shift_lead(q: &[u8], r: &[u8], (ds, de): (i64, i64), own: i32, sc: &aln::Score) -> Option<i32> {
+    const W: usize = 12;
+    const NONE: u8 = u8::MAX;
+    let lo = (ds.min(de) - SHIFT_REACH).max(0) as usize;
+    let hi = ((ds.max(de) + q.len() as i64 + SHIFT_REACH) as usize).min(r.len());
+    if q.len() > NONE as usize || hi <= lo + W {
+        return None;
+    }
+    // places of the read's 12-mers, by their last 6 bases first
+    let code = |b: u8| enc(b).unwrap_or(0) as usize;
+    let mask = (1usize << (2 * W)) - 1;
+    let mut head = [NONE; 4096];
+    let mut next = [NONE; 256];
+    let mut kq = [0u32; 256];
+    let mut k = 0usize;
+    for (i, &b) in q.iter().enumerate() {
+        k = (k << 2 | code(b)) & mask;
+        if i + 1 >= W {
+            let j = i + 1 - W;
+            kq[j] = k as u32;
+            next[j] = head[k & 4095];
+            head[k & 4095] = j as u8;
+        }
+    }
+    // 12-mers in common per diagonal
+    let base = lo as i64 - q.len() as i64;
+    let mut n = vec![0u16; hi - lo + q.len() + 1];
+    k = 0;
+    for (i, &b) in r[lo..hi].iter().enumerate() {
+        k = (k << 2 | code(b)) & mask;
+        if i + 1 >= W {
+            let mut j = head[k & 4095];
+            while j != NONE {
+                if kq[j as usize] == k as u32 {
+                    n[((lo + i + 1 - W) as i64 - j as i64 - base) as usize] += 1;
+                }
+                j = next[j as usize];
+            }
+        }
+    }
+    let mut c: Vec<(u16, i64)> = n.iter().enumerate().filter(|x| *x.1 as usize >= *SHIFT_K).map(|(i, &m)| (m, i as i64 + base)).filter(|x| (x.1 - ds).abs() > SHIFT_MIN && (x.1 - de).abs() > SHIFT_MIN).collect();
+    c.sort_unstable_by_key(|x| (std::cmp::Reverse(x.0), x.1));
+    let score = |d: i64| {
+        let a = (d - 16).max(0) as usize;
+        let b = ((d + q.len() as i64 + 16).max(0) as usize).min(r.len());
+        if a < b { crate::genome::band_score(q, &r[a..b], d - a as i64, 8, sc) } else { 0 }
+    };
+    let mut seen: Vec<i64> = vec![];
+    let mut alt = 0;
+    for (_, d) in c {
+        if seen.len() == 6 {
+            break;
+        }
+        if seen.iter().all(|s| (s - d).abs() > 4) {
+            seen.push(d);
+            alt = alt.max(score(d));
+        }
+    }
+    if alt == 0 {
+        return None;
+    }
+    Some(score(ds).max(score(de)).max(own) - alt)
+}
+
 /// counts of one alignment run
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
@@ -2261,5 +2367,21 @@ mod variant_tests {
             kmers(&target, |k| assert!(!new.contains(&k)));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shifted_place_in_a_tandem_repeat() {
+        let mut x = 7u64;
+        let mut rnd = |n: usize| -> Vec<u8> {
+            (0..n).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); b"ACGT"[(x >> 40) as usize & 3] }).collect()
+        };
+        let (left, unit, right) = (rnd(400), rnd(31), rnd(400));
+        let r = [left, unit.repeat(12), right].concat();
+        let sc = aln::Opts::sr().sc;
+        let lead = |a: usize| shift_lead(&r[a..a + 150], &r, (a as i64, a as i64), 0, &sc);
+        // unique sequence, wholly inside the repeat, and 60 bases of the left side as an anchor
+        assert_eq!(lead(100), None);
+        assert_eq!(lead(480), Some(0));
+        assert!(lead(340).is_some_and(|x| x >= 100), "{:?}", lead(340));
     }
 }
