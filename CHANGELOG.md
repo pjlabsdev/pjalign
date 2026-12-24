@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Whole-genome check gives MAPQ back: a proper pair without 31-mers that only the targets have got
+  MAPQ 0, also when the look at the whole genome showed its place ahead of every other. Such a pair
+  now keeps the MAPQ of its scores when it leads the best place outside the targets by 20 points
+  (`PJALIGN_G_LIFT`, 0 = off; `PJALIGN_G_LIFT61`, 20, for pairs with 61-mers of places outside).
+  Correct with MAPQ >= 20, all reads of the regions: hard set 1,247,858 -> 1,249,635 (confidently
+  wrong 12, from elsewhere 2, unchanged), second set (seed 7) 1,247,552 -> 1,249,341 (19 and 2,
+  unchanged), BRCA1/2 set 45,322 -> 45,324 of 45,326, HG002 set (below) 1,213,123 -> 1,218,383
+  (minimap2 1,217,225). There, confidently wrong 3,016 -> 3,047 (minimap2 2,971), by more than 1,000
+  bases 2,062 -> 2,069 (1,877): most of the added ones lie 20 to 60 bases off in short tandem
+  repeats. A limit of 10 gives 319 more correct reads on HG002, but also two pairs of copies
+  elsewhere. No measurable cost. Measured, not taken: `PJALIGN_PAIR_MQ=9`, 903 more correct but 161
+  more confidently wrong on the hard set.
+- `pjalign-validate simulate HAPLOTYPE.fa --chain REF_to_HAPLOTYPE.chain.gz` draws reads from an
+  assembled genome of a person and lifts their origin to the reference; `eval --tol N` sets the
+  distance that counts as correct (20). HG002 (T2T v1.1, both haplotypes, 1,247,376 reads of the
+  regions): pjalign leaves 3,624 reads unaligned, minimap2 719. Most of them come from alleles of
+  the MHC that differ too much from the reference to pass the read filter. The sets simulated from
+  the reference do not show this.
 - Pairs with k-mers that only the targets have are aligned again without the anchor limit when a mate
   finds no place (`PJALIGN_UNIQ_OCC`, 5000 hits, 0 = off): in a tandem repeat of the MHC
   (chr6:31,427,700-31,428,200) every k-mer lies over the limit of 50. Hard set, all 1,268,030 reads:

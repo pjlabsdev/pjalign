@@ -12,6 +12,20 @@ A read is placed correctly when its primary alignment starts (soft clips include
 of its origin. "Wrong, MAPQ ≥ 20" is the confident error. "Reads from elsewhere placed in the regions"
 counts reads drawn outside the regions that a tool puts inside them.
 
+## Reads of a real genome
+
+`simulate --chain` draws the reads from an assembled genome instead of the reference: real variants,
+real copy numbers. HG002 T2T v1.1 and its chain files to GRCh38 are public
+(https://s3-us-west-2.amazonaws.com/human-pangenomics/, T2T/HG002/assemblies). For `h` = mat and pat:
+
+    pjalign-validate simulate hg002v1.1.$h.fasta.gz --chain changes/GRCh38_to_hg002v1.1.$h.chain.gz \
+      --regions R.bed --name $h --out $h --seed 11 (pat: 12) --depth-target 15 --depth-genome 0.5
+
+The files of both haplotypes are then joined with `cat`. Mates from sequence that the reference lacks
+are left out of the counts; `eval` reports those that land in the regions with MAPQ >= 20 on standard
+error. The truth is as good as the chain: in tandem repeats and copies of different number, more than
+one place can be right, for every tool alike.
+
 ## Original
 
 minimap2 2.28 (`-ax sr`, prebuilt index), the release binary

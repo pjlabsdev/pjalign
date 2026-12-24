@@ -639,6 +639,8 @@ pub struct Hit {
     pub cigar: Vec<(u32, char)>,
     pub supp: bool,
     pub nm: i32,
+    /// the MAPQ from the scores alone, before the rules for reads that may come from elsewhere
+    pub score_mapq: u8,
 }
 
 /// One mate's alignment as a record: soft clips, M/I/D CIGAR, position on the chromosome
@@ -660,7 +662,7 @@ pub fn to_hit(h: &aln::Hit, qlen: usize, targets: &[Target], tids: &AHashMap<Str
         push(l, match op { b'=' | b'X' => 'M', b'I' => 'I', _ => 'D' });
     }
     push((qlen - lead - (h.q_en - h.q_st)) as u32, 'S');
-    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32 }
+    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32, score_mapq: mapq }
 }
 
 /// mapping quality in the manner of minimap2 (sr): the best score against the best competing score on
@@ -741,6 +743,13 @@ static G_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::switch
 /// a pair that stays although it fits a place outside the targets as well as its own to within this
 /// many points gets MAPQ 0 (-1 = off)
 static G_CAP: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CAP", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+/// a proper pair whose place beats every place outside the targets by at least this many score points
+/// keeps its MAPQ even without 31-mers of the targets alone (0 = off; 10 let two pairs of an assembled
+/// genome, HG002, through that come from a copy elsewhere)
+static G_LIFT: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LIFT", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+/// the same for a pair with 61-mers of places outside the targets (10 gave two confident errors on a
+/// second simulated set, 20 none)
+static G_LIFT61: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LIFT61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static G_FEW61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FEW61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(30));
 static G_PLACES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_PLACES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX));
 static G_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
@@ -1372,6 +1381,9 @@ impl Panel {
                 // target, as minimap2 decides through the pair (PJALIGN_PAIRUNIQ=0: always MAPQ 0, 81a3375).
                 // Simulated chr13+chr17, BRCA1/2: 306 correctly placed reads in repeats of the genes had MAPQ 0.
                 let (q1, q2) = (self.has_unique2(&x.seq), self.has_unique2(&y.seq));
+                // the look at the whole genome below can give the MAPQ back (G_LIFT)
+                let gone61 = [&h1, &h2].iter().any(|h| h.iter().any(|z| !z.supp && z.mapq == 0 && z.score_mapq > 0));
+                let liftable = *G_LIFT > 0 && proper && !u1 && !u2 && !p1 && !p2;
                 for (h, own, mate, mate_partial, mate_unaligned) in [(&mut h1, q1, q2, p2, u2), (&mut h2, q2, q1, p1, u1)] {
                     let by_pair = *PAIR_UNIQ && proper && mate && !mate_partial;
                     if (!own && !by_pair) || mate_unaligned {
@@ -1394,7 +1406,7 @@ impl Panel {
                 }
                 G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let tc = std::time::Instant::now();
-                let (gone, tied) = self.better_elsewhere(g, x, y, p1, p2);
+                let (gone, tied, lead) = self.better_elsewhere(g, x, y, p1, p2);
                 if G_STRICT.get() > 0 {
                     crate::genome::prof_add(8, tc);
                 }
@@ -1404,6 +1416,9 @@ impl Panel {
                 }
                 if tied {
                     h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = 0);
+                } else if liftable && G_STRICT.get() == 0 && lead >= if gone61 { *G_LIFT61 } else { *G_LIFT } {
+                    let cap = (6.02 * lead as f64 / 2.0).min(60.0) as u8;
+                    h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = z.mapq.max(z.score_mapq.min(cap)));
                 }
             }
         }
@@ -1426,7 +1441,7 @@ impl Panel {
     /// does the pair fit a place of the whole genome outside the targets better than its place in
     /// the targets, and if not, does it fit one as well (see G_CAP)? Both scored the same way (banded local alignment of each mate at its place; a
     /// mate without a place of its own is looked for next to its partner)
-    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> (bool, bool) {
+    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> (bool, bool, i32) {
         use crate::genome::Place;
         let sc = &self.idx.opts.sc;
         let (r1, r2) = (aln::revcomp(&x.seq), aln::revcomp(&y.seq));
@@ -1524,7 +1539,7 @@ impl Panel {
         // it nearly perfectly, those of other copies (diverged by a few per cent) are left out here
         // without a look at the genome
         if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 && s_panel < sc.a * (x.seq.len() + y.seq.len()) as i32 - *EMPTY_SMIN {
-            return (true, false);
+            return (true, false, 0);
         }
         let mut an = vec![];
         let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
@@ -1665,10 +1680,10 @@ impl Panel {
         ti += 1;
         }
         if strict > 0 {
-            return (!(best_out > 0 && best_in >= best_out + strict), false);
+            return (!(best_out > 0 && best_in >= best_out + strict), false, 0);
         }
         if best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K) {
-            return (true, false);
+            return (true, false, 0);
         }
         let tied = *G_CAP >= 0 && best_out > 0 && best_out + *G_CAP >= best_in;
         // close call (tie or inside the margin): the base qualities decide; sequencing errors sit
@@ -1678,9 +1693,10 @@ impl Panel {
             if *G_DEBUG {
                 eprintln!("gq\t{}\t{best_in}\t{best_out}\t{qi}\t{qo}", x.name);
             }
-            return (qo > qi + *G_QUAL, tied);
+            return (qo > qi + *G_QUAL, tied, 0);
         }
-        (false, tied)
+        // lead of the pair's own place over the best place seen outside the targets (0 = none seen)
+        (false, tied, if best_out > 0 { s_panel - best_out } else { 0 })
     }
 }
 
