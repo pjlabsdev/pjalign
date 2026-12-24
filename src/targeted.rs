@@ -1694,10 +1694,21 @@ pub struct Counts {
     pub aligned: u64,
 }
 
-/// Align all pairs of R1/R2 (batches read in a thread, screened and aligned in parallel); returns
-/// the records in input order of the pairs, and the counts. `progress` sees the pairs read so far.
+/// finished batches go back to the FASTQ reader
 static FQ_REUSE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FQ_REUSE", "").map_or(true, |v| v != "0"));
 
+/// mates with a place in the records of one pair
+fn placed(r: &[Rec]) -> usize {
+    let has = |m: u16| r.iter().any(|z| z.flag & 4 == 0 && z.flag & 0x900 == 0 && z.flag & m != 0);
+    has(0x40) as usize + has(0x80) as usize
+}
+
+static UNIQ_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_UNIQ_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5000));
+/// pairs with k-mers of the targets alone aligned again without the anchor limit (statistics)
+pub static UNIQ_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Align all pairs of R1/R2 (batches read in a thread, screened and aligned in parallel); returns
+/// the records in input order of the pairs, and the counts. `progress` sees the pairs read so far.
 pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u64)) -> io::Result<(Vec<Rec>, Counts)> {
     if !crate::switch("PJALIGN_DP_SMALL", "").is_ok_and(|v| v == "1") {
         aln::DP_SMALL_ON.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1732,7 +1743,21 @@ pub fn align_fastq(panel: &Panel, r1: &str, r2: &str, mut progress: impl FnMut(u
                 let strict = G_STRICT.replace(0);
                 let r = match self_screen(panel, x, y) {
                 0 => None,
-                1 => Some(panel.align_pair(x, y)),
+                1 => {
+                    let mut r = panel.align_pair(x, y);
+                    // the pair has k-mers that only the targets have, yet a mate finds no place: in a
+                    // tandem repeat every k-mer can lie over the anchor limit; once more without it
+                    if *UNIQ_OCC > 0 && placed(&r) < 2 && aln::OCC_DROPPED.get() {
+                        UNIQ_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        aln::OCC_OVERRIDE.set(*UNIQ_OCC);
+                        let again = panel.align_pair(x, y);
+                        aln::OCC_OVERRIDE.set(0);
+                        if placed(&again) > placed(&r) {
+                            r = again;
+                        }
+                    }
+                    Some(r)
+                }
                 v => {
                     // a pair without unique k-mers ends with MAPQ 0: a cheap placement is enough
                     aln::OCC_CAP.set(if v == 3 { *ALIGN_OCC2 } else { *ALIGN_OCC });

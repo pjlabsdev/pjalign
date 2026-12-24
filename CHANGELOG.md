@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Pairs with k-mers that only the targets have are aligned again without the anchor limit when a mate
+  finds no place (`PJALIGN_UNIQ_OCC`, 5000 hits, 0 = off): in a tandem repeat of the MHC
+  (chr6:31,427,700-31,428,200) every k-mer lies over the limit of 50. Hard set, all 1,268,030 reads:
+  not aligned 190 -> 169 (minimap2 110; 104 of ours are reads that minimap2 places at a wrong place
+  outside the regions, see below), correct with MAPQ >= 20 1,247,841 -> 1,247,858, everything else
+  unchanged; 5,167 pairs tried again, CPU +2 % (mean of 4 alternating runs). Measured, not taken:
+  second try from 60 instead of 80 target 31-mers (`PJALIGN_EMPTY_T=60`) 155 not aligned at +12 %
+  CPU; with `PJALIGN_ALIGN_SUM_LO=90 PJALIGN_ALIGN_LO_DM=25` 147 at +25 %. Of the 31 pairs that only
+  minimap2 placed right, 13 tie with 6 to 8 equal copies outside the targets.
+
 - Whole-genome check: a pair that stays although a place outside the targets fits it as well gets
   MAPQ 0 (`PJALIGN_G_CAP=0`, -1 = off), and confident pairs with a difference to the targets and
   fewer than 30 61-mers of the targets alone are checked too (`PJALIGN_G_FEW61`, 0 = off). Hard set,
