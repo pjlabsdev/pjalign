@@ -10,6 +10,7 @@ pjalign map [options] REF.fa R1.fastq.gz R2.fastq.gz
 |---|---|
 | `--regions FILE.bed` | targeted mode: align to these regions of REF (BED, 0-based); REF needs a `.fai` |
 | `--flank N` | bases added on both sides of each region (default 2000) |
+| `--variants FILE.fa` | targeted mode: other haplotypes of the regions, see below |
 | `--panel` | panel mode: REF is a small FASTA of similar sequences; every pair is aligned |
 | `-o OUT.bam` / `-o OUT.sam` | output file; default SAM on standard output; BAM gets `OUT.bam.bai` |
 | `-t N` | threads (default all cores); the output is the same for every N |
@@ -19,10 +20,26 @@ FASTQ may be plain or gzip (recognised by content). Read names of R1 and R2 must
 `/2` are removed. A short I/O error (disconnecting drive) is bridged: both files are reopened after a
 pause and reading continues where it stopped (`PJALIGN_IO_RETRIES`, default 6).
 
+### Known variants of the regions
+
+A read of an allele that differs much from the reference (HLA, KIR) has too few 31-mers of the regions
+and does not pass the read filter. `--variants` takes a FASTA with other haplotypes. Their stretches
+that belong to the regions are found by 31-mers, so names and coordinates do not matter, and the same
+file serves GRCh37 and GRCh38. Only the filter uses them: reads are aligned to REF. The first run reads
+REF once and caches the 31-mers as `REF.pjalign-kmers.variants`.
+
+The alternate contigs of GRCh38 hold seven more MHC and many KIR haplotypes:
+
+```
+curl -s https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_full_analysis_set.fna.gz \
+  | gzip -dc | awk '/^>/{p=($1~/^>chr(6|19)_.*_alt/)} p' > variants.fa
+pjalign map --regions regions.bed --variants variants.fa REF.fa R1.fastq.gz R2.fastq.gz -o out.bam
+```
+
 ## pjalign index
 
 ```
-pjalign index REF.fa --regions FILE.bed [--flank N]
+pjalign index REF.fa --regions FILE.bed [--flank N] [--variants FILE.fa]
 ```
 
 Scans REF once for the genome-unique 31-mers and decoys of the regions and caches them as

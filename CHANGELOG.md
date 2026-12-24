@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `--variants FILE.fa`: other haplotypes of the regions for the read filter (docs/befehle.md). A
+  read of an allele far from the reference had no 31-mers of the regions and was left out. With the
+  alternate contigs of GRCh38 for chr6 and chr19 (59 contigs, 1,061,647 new 31-mers), HG002,
+  1,247,376 reads of the regions: not aligned 3,624 -> 2,031 (minimap2 719), placed correctly
+  1,228,413 -> 1,229,885 (1,229,121), correct with MAPQ >= 20 1,218,383 -> 1,219,455 (1,217,225),
+  confidently wrong 3,047 -> 3,086 (2,971), from elsewhere with MAPQ >= 20 0. minimap2 places 1,124
+  of the 2,031 at a wrong place and 237 at the right one with MAPQ >= 20. Hard set (simulated from
+  the reference): not aligned 169 -> 171, correct with MAPQ >= 20 1,249,635 -> 1,249,637,
+  confidently wrong 12. Without the option the output is unchanged. HG002 is one person; none of the
+  alternate contigs comes from it.
 - Whole-genome check gives MAPQ back: a proper pair without 31-mers that only the targets have got
   MAPQ 0, also when the look at the whole genome showed its place ahead of every other. Such a pair
   now keeps the MAPQ of its scores when it leads the best place outside the targets by 20 points

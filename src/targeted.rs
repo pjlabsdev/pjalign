@@ -330,6 +330,92 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
     Ok(Scan { unique, complete, decoys })
 }
 
+/// Known variants of the targets (other haplotypes of the MHC or the KIR genes, for example the
+/// alternate contigs of GRCh38) for the read filter: a read of an allele that differs much from the
+/// reference has none of the 31-mers of the targets. Returns the stretches that belong to the targets
+/// and their 31-mers that the reference has nowhere.
+pub fn variant_kmers(reference: &str, fasta: &str, targets: &[Target], unique: &AHashSet<u64>, cache_suffix: &str) -> io::Result<(Vec<Vec<u8>>, AHashSet<u64>)> {
+    let mut seqs: Vec<Vec<u8>> = vec![];
+    for line in BufReader::with_capacity(1 << 22, std::fs::File::open(fasta).map_err(|e| io::Error::new(e.kind(), format!("PA-E001 {fasta}: {e}")))?).lines() {
+        let line = line?;
+        if line.starts_with('>') {
+            seqs.push(vec![]);
+        } else if let Some(s) = seqs.last_mut() {
+            s.extend(line.trim_end().bytes().map(|b| b.to_ascii_uppercase()));
+        }
+    }
+    // an alternate contig can reach beyond the targets: kept from one window with many 31-mers of the
+    // targets alone to the next, when they lie at most VAR_GAP apart
+    const W: usize = 1000;
+    const VAR_GAP: usize = 100;
+    let pieces: Vec<Vec<u8>> = seqs
+        .par_iter()
+        .flat_map_iter(|s| {
+            let hit: Vec<usize> = s.chunks(W).enumerate().filter(|(_, c)| {
+                let mut n = 0;
+                kmers(c, |k| n += unique.contains(&k) as u32);
+                n >= 100
+            }).map(|(i, _)| i).collect();
+            let mut runs: Vec<(usize, usize)> = vec![];
+            for i in hit {
+                match runs.last_mut() {
+                    Some(r) if i - r.1 <= VAR_GAP => r.1 = i,
+                    _ => runs.push((i, i)),
+                }
+            }
+            runs.into_iter().map(|(a, b)| s[a * W..((b + 1) * W).min(s.len())].to_vec()).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut new: AHashSet<u64> = AHashSet::new();
+    for p in &pieces {
+        kmers(p, |k| {
+            new.insert(k);
+        });
+    }
+    for t in targets {
+        kmers(&t.seq, |k| {
+            new.remove(&k);
+        });
+    }
+    // order-free checksum of the 31-mers to look for
+    let sig: u64 = new.iter().fold(0x7A81u64, |a, k| a.wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+    let cache = format!("{reference}.{cache_suffix}.variants");
+    if let Some(v) = read_set(&cache, sig) {
+        return Ok((pieces, v));
+    }
+    eprintln!("pjalign: scanning the whole reference for the 31-mers of the variants (once; cached in {cache})");
+    let mut contig: Vec<u8> = vec![];
+    let mut flush = |contig: &mut Vec<u8>| {
+        let gone: Vec<Vec<u64>> = seq_pieces(std::slice::from_ref(contig))
+            .par_iter()
+            .map(|p| {
+                let mut v = vec![];
+                kmers(p, |k| {
+                    if new.contains(&k) {
+                        v.push(k);
+                    }
+                });
+                v
+            })
+            .collect();
+        for k in gone.iter().flatten() {
+            new.remove(k);
+        }
+        contig.clear();
+    };
+    for line in BufReader::with_capacity(1 << 22, std::fs::File::open(reference)?).lines() {
+        let line = line?;
+        if line.starts_with('>') {
+            flush(&mut contig);
+        } else {
+            contig.extend(line.trim_end().as_bytes());
+        }
+    }
+    flush(&mut contig);
+    write_set(&cache, sig, &new);
+    Ok((pieces, new))
+}
+
 /// a set of k-mers next to the scan cache, valid for the target set `sig`
 fn read_set(path: &str, sig: u64) -> Option<AHashSet<u64>> {
     let bytes = std::fs::read(path).ok()?;
@@ -1050,6 +1136,11 @@ impl Panel {
     /// targeted mode: `intervals` on the reference (0-based, end exclusive, flanks included);
     /// the scan result is cached as REF.<cache_suffix>
     pub fn build(reference: &str, intervals: &[(String, u64, u64)], cache_suffix: &str) -> io::Result<Panel> {
+        Panel::build_with(reference, intervals, cache_suffix, None)
+    }
+
+    /// as `build`, with a FASTA of known variants of the targets for the read filter (`variant_kmers`)
+    pub fn build_with(reference: &str, intervals: &[(String, u64, u64)], cache_suffix: &str, variants: Option<&str>) -> io::Result<Panel> {
         let t0 = std::time::Instant::now();
         let contigs = contigs(reference)?;
         let tids: AHashMap<String, usize> = contigs.iter().enumerate().map(|(i, c)| (c.0.clone(), i)).collect();
@@ -1080,6 +1171,13 @@ impl Panel {
         if *GENOME_ON && crate::genome::G.get().is_none() {
             let g = crate::genome::Genome::load(reference)?;
             let _ = crate::genome::G.set(g);
+        }
+        let (var_seqs, var_kmers) = match variants {
+            Some(f) => variant_kmers(reference, f, &tg, &scan.unique, cache_suffix)?,
+            None => Default::default(),
+        };
+        if variants.is_some() {
+            eprintln!("pjalign: variants of the targets: {} stretches ({} kb), {} 31-mers that the reference lacks", var_seqs.len(), var_seqs.iter().map(|s| s.len()).sum::<usize>() / 1000, var_kmers.len());
         }
         let decoy_bp: usize = decoy_seqs.iter().map(|d| d.1.len()).sum();
         eprintln!("pjalign: {} targets, {} unique 31-mers, {} decoy loci ({} kb) ({:.0} s)", tg.len(), scan.unique.len(), decoy_seqs.len(), decoy_bp / 1000, t0.elapsed().as_secs_f64());
@@ -1119,10 +1217,11 @@ impl Panel {
         if *COMPLETE {
             screen.extend(scan.complete);
         }
+        screen.extend(&var_kmers);
         let pbits = if *U61 && ELSEWHERE.get().is_some() {
             let v = zeroed_huge_atomic(1 << 24);
             // only the targets: a read from a decoy has 61-mers that only the panel has as well
-            idx.seqs[..n_targets].par_iter().for_each(|sq| {
+            idx.seqs[..n_targets].par_iter().chain(&var_seqs).for_each(|sq| {
                 long_kmers(sq, *EK, |_, k| {
                     for i in pbit_hashes(k) {
                         v[i >> 6].fetch_or(1 << (i & 63), std::sync::atomic::Ordering::Relaxed);
@@ -1133,7 +1232,12 @@ impl Panel {
         } else {
             vec![]
         };
-        let ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
+        let mut ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
+        // the quick look (SCREEN_SKIP) asks for any 31-mer of the targets: those of the variants count
+        for &k in &var_kmers {
+            let (w, _, t) = uword(k);
+            ubits[w] |= t;
+        }
         let dbits = if *ALIGN_T > 0 {
             let v = zeroed_huge_atomic(1 << 23);
             seq_pieces(&idx.seqs[n_targets..]).par_iter().for_each(|sq| {
@@ -1944,3 +2048,49 @@ fn prefetch_word(v: &[u64], i: usize) {
 }
 static ALIGN_OCC2: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_OCC2", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 static ALIGN_T: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_ALIGN_T", "").ok().and_then(|v| v.parse().ok()).unwrap_or(60));
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+
+    #[test]
+    fn variant_kmers_keep_only_what_belongs_to_the_targets_and_is_new() {
+        let mut x = 7u64;
+        let mut dna = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    b"ACGT"[(x >> 33) as usize & 3]
+                })
+                .collect()
+        };
+        let (target, other, foreign) = (dna(6000), dna(4000), dna(200_000));
+        let dir = std::env::temp_dir().join(format!("pjalign-var-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_str().unwrap().to_string();
+        let text = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
+        // the allele: one base changed at 2500, a stretch of 100 bases of another chromosome at 4500;
+        // before it 200 kb that do not belong to the target
+        let mut allele = target.clone();
+        allele[2500] = if allele[2500] == b'A' { b'C' } else { b'A' };
+        allele[4500..4600].copy_from_slice(&other[1000..1100]);
+        std::fs::write(path("ref.fa"), format!(">c1\n{}\n>c2\n{}\n", text(&target), text(&other))).unwrap();
+        std::fs::write(path("var.fa"), format!(">a\n{}{}\n", text(&foreign), text(&allele))).unwrap();
+        let tg = vec![Target { name: "t".into(), seq: target.clone(), chrom: "c1".into(), start: 0 }];
+        let mut unique = AHashSet::new();
+        kmers(&target, |k| {
+            unique.insert(k);
+        });
+        for _ in 0..2 {
+            // the second time from the cache
+            let (seqs, new) = variant_kmers(&path("ref.fa"), &path("var.fa"), &tg, &unique, "k").unwrap();
+            assert_eq!(seqs, vec![allele.clone()]);
+            // 31 over the changed base, 30 over each edge of the foreign stretch (its inside is in the reference)
+            assert!((89..=91).contains(&new.len()), "{}", new.len());
+            kmers(&allele[2470..2531], |k| assert!(new.contains(&k)));
+            kmers(&other, |k| assert!(!new.contains(&k)));
+            kmers(&target, |k| assert!(!new.contains(&k)));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
