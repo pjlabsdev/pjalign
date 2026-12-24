@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Whole-genome check gives MAPQ back: a proper pair without 31-mers that only the targets have got
+  MAPQ 0, also when the look at the whole genome showed its place ahead of every other. Such a pair
+  now keeps the MAPQ of its scores when it leads the best place outside the targets by 10 points
+  (`PJALIGN_G_LIFT`, 0 = off), or by 20 when it has 61-mers of places outside (`PJALIGN_G_LIFT61`).
+  Hard set, all 1,268,030 reads: correct with MAPQ >= 20 1,247,858 -> 1,249,931, confidently wrong 12,
+  from elsewhere with MAPQ >= 20 2, everything else unchanged. Second set (seed 7, simulated after
+  the limits were set to 10 and 20; 1,267,829 reads): 1,247,552 -> 1,249,638, confidently wrong 19,
+  from elsewhere 2, unchanged. `PJALIGN_G_LIFT61=10` gave two more confident errors there. BRCA1/2
+  set: 45,322 -> 45,324 of 45,326. No measurable cost. Measured, not taken: `PJALIGN_PAIR_MQ=9`, 903
+  more correct but 161 more confidently wrong. The reads are simulated from the reference, so copies
+  that a sample has and the reference lacks are not in these numbers.
 - Pairs with k-mers that only the targets have are aligned again without the anchor limit when a mate
   finds no place (`PJALIGN_UNIQ_OCC`, 5000 hits, 0 = off): in a tandem repeat of the MHC
   (chr6:31,427,700-31,428,200) every k-mer lies over the limit of 50. Hard set, all 1,268,030 reads:
