@@ -12,6 +12,7 @@
 pub mod aln;
 pub mod fastq;
 pub mod genome;
+pub mod haps;
 pub mod sam;
 pub mod targeted;
 

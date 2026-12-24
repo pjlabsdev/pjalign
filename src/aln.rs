@@ -96,6 +96,10 @@ pub struct Hit {
     /// query (minimap2's score0 and subsc; for mapping quality)
     pub chain: f32,
     pub sub: f32,
+    /// what a known haplotype of this place adds to the score (haps.rs)
+    pub raise: i32,
+    /// the place counts through a known haplotype: found or raised by one
+    pub by_hap: bool,
 }
 
 impl Hit {
@@ -1512,7 +1516,7 @@ fn align_chain1(q: &[u8], r: &[u8], c: &[(u32, u32)], k: usize, sc: &Score) -> O
             _ => nm += l as usize,
         }
     }
-    Some(Hit { seq: 0, fwd: true, q_st, q_en: qe + qn, r_st, r_en: re + rn, score, mlen, nm, ops, primary: false, chain: 0.0, sub: 0.0 })
+    Some(Hit { seq: 0, fwd: true, q_st, q_en: qe + qn, r_st, r_en: re + rn, score, mlen, nm, ops, primary: false, chain: 0.0, sub: 0.0, raise: 0, by_hap: false })
 }
 
 /// Global alignment of a stretch between two anchors. A large stretch is split at exact 13-mers that

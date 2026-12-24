@@ -67,11 +67,14 @@ usage:
       --regions FILE.bed   align to these regions of REF (targeted mode, needs REF.fai);
                            reads from the rest of the genome are filtered out or get MAPQ 0
       --flank N            bases added on both sides of each region (default 2000)
+      --variants FILE.fa   other haplotypes of the regions (for example the alternate contigs of
+                           GRCh38 for the MHC and the KIR genes): their reads pass the read filter
+                           too, positions stay on REF
       --panel              REF is a small panel FASTA (alleles of a gene family); every pair is aligned
       -o OUT.bam|OUT.sam   output (default: SAM to standard output); BAM gets a .bai index
       -t N                 threads (default: all cores); the output does not depend on it
       --no-markdup         do not mark duplicates
-  pjalign index REF.fa --regions FILE.bed [--flank N]
+  pjalign index REF.fa --regions FILE.bed [--flank N] [--variants FILE.fa]
                            scan REF once for the genome-unique 31-mers and decoys of the regions
                            (cached next to REF, map reuses it)
   pjalign faidx REF.fa     write REF.fa.fai
@@ -121,6 +124,7 @@ fn read_bed(path: &str, flank: u64) -> io::Result<Vec<(String, u64, u64)>> {
 struct Args {
     pos: Vec<String>,
     regions: Option<String>,
+    variants: Option<String>,
     flank: u64,
     panel: bool,
     out: Option<String>,
@@ -129,13 +133,17 @@ struct Args {
 }
 
 fn parse(v: &[String]) -> Args {
-    let mut a = Args { pos: vec![], regions: None, flank: 2000, panel: false, out: None, threads: None, markdup: true };
+    let mut a = Args { pos: vec![], regions: None, variants: None, flank: 2000, panel: false, out: None, threads: None, markdup: true };
     let mut i = 0;
     let val = |i: usize| v.get(i + 1).cloned().unwrap_or_else(|| usage());
     while i < v.len() {
         match v[i].as_str() {
             "--regions" => {
                 a.regions = Some(val(i));
+                i += 1;
+            }
+            "--variants" => {
+                a.variants = Some(val(i));
                 i += 1;
             }
             "--flank" => {
@@ -183,7 +191,7 @@ fn main() {
             let a = parse(&argv[1..]);
             let (Some(bed), [reference]) = (&a.regions, &a.pos[..]) else { usage() };
             let iv = read_bed(bed, a.flank).unwrap_or_else(|e| fail(e));
-            let p = targeted::Panel::build(reference, &iv, "pjalign-kmers").unwrap_or_else(|e| fail(e));
+            let p = targeted::Panel::build_with(reference, &iv, "pjalign-kmers", a.variants.as_deref()).unwrap_or_else(|e| fail(e));
             println!("targets\t{}\nunique_31mers\t{}\ndecoys\t{}", p.n_targets, p.unique.as_ref().map_or(0, |u| u.len()), p.decoys.len());
         }
         "map" => {
@@ -196,7 +204,7 @@ fn main() {
             let panel = match (&a.regions, a.panel) {
                 (Some(bed), false) => {
                     let iv = read_bed(bed, a.flank).unwrap_or_else(|e| fail(e));
-                    targeted::Panel::build(reference, &iv, "pjalign-kmers")
+                    targeted::Panel::build_with(reference, &iv, "pjalign-kmers", a.variants.as_deref())
                 }
                 (None, true) => targeted::Panel::from_panel(reference),
                 _ => {

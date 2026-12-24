@@ -1,0 +1,274 @@
+//! Known haplotypes of the targets (`--variants`) for the alignment itself. The MHC and the KIR genes
+//! differ so much between people that a read often fits another copy of the reference better than its
+//! own locus, whose reference allele is another one. Such a read is compared with the known haplotypes
+//! as well: the score it reaches there counts for the place of the reference that the haplotype lies on.
+//! The alignment that is written out is always the one to the reference.
+
+use crate::aln;
+use ahash::{AHashMap, AHashSet};
+
+/// length of the stretches that are compared to leave out repeated haplotypes
+const D: usize = 120;
+/// bases kept on both sides of a difference
+const FLANK: usize = 200;
+/// a place of the haplotype without an anchor to the target this close has no place there
+const MAX_REACH: i64 = 20_000;
+/// largest difference of the two distances between neighbouring anchors that is bridged
+const MAX_SKEW: i64 = 600;
+
+fn num(name: &str, d: f32) -> f32 {
+    crate::switch(name, "").ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
+/// places this far below the best score of the read are left as they are
+const REACH: i32 = 60;
+
+struct Lift {
+    target: usize,
+    /// collinear places that haplotype and target share: haplotype, target
+    anchors: Vec<(u32, u32)>,
+}
+
+impl Lift {
+    /// expected target position of a haplotype position, and how far it can be off
+    fn at(&self, p: u32) -> Option<(i64, i64)> {
+        let i = self.anchors.partition_point(|a| a.0 <= p);
+        let p = p as i64;
+        let on = |a: (u32, u32)| (a.1 as i64 + p - a.0 as i64, (p - a.0 as i64).abs());
+        match (i.checked_sub(1).map(|i| self.anchors[i]), self.anchors.get(i).copied()) {
+            (Some(a), Some(b)) => {
+                let skew = ((b.0 as i64 - a.0 as i64) - (b.1 as i64 - a.1 as i64)).abs();
+                let near = if on(a).1 <= on(b).1 { on(a) } else { on(b) };
+                (near.1 <= 100 || (skew <= MAX_SKEW && near.1 <= MAX_REACH)).then_some((near.0, skew.min(MAX_SKEW)))
+            }
+            (Some(a), None) | (None, Some(a)) => (on(a).1 <= 1000).then_some((on(a).0, 50)),
+            _ => None,
+        }
+    }
+}
+
+pub struct Haps {
+    idx: aln::Index,
+    /// of each sequence of the index: its haplotype and where it starts there
+    from: Vec<(usize, u32)>,
+    lifts: Vec<Lift>,
+}
+
+fn stretch_hashes(s: &[u8], mut f: impl FnMut(usize, u64)) {
+    const B: u64 = 0x9E37_79B9_7F4A_7C15;
+    let top = (0..D - 1).fold(1u64, |a, _| a.wrapping_mul(B));
+    let mut h = 0u64;
+    for i in 0..s.len() {
+        if i >= D {
+            h = h.wrapping_sub((s[i - D] as u64 + 1).wrapping_mul(top));
+        }
+        h = h.wrapping_mul(B).wrapping_add(s[i] as u64 + 1);
+        if i + 1 >= D {
+            f(i + 1 - D, h ^ (h >> 29));
+        }
+    }
+}
+
+/// longest run of anchors that rises in both coordinates
+fn collinear(a: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut tail: Vec<usize> = vec![];
+    let mut prev = vec![usize::MAX; a.len()];
+    for i in 0..a.len() {
+        let j = tail.partition_point(|&t| a[t].1 < a[i].1);
+        if j > 0 {
+            prev[i] = tail[j - 1];
+        }
+        if j == tail.len() {
+            tail.push(i);
+        } else {
+            tail[j] = i;
+        }
+    }
+    let mut out = vec![];
+    let mut i = tail.last().copied().unwrap_or(usize::MAX);
+    while i != usize::MAX {
+        out.push(a[i]);
+        i = prev[i];
+    }
+    out.reverse();
+    out
+}
+
+impl Haps {
+    /// `pieces`: haplotypes of the targets, `targets`: their sequences in the reference
+    pub fn build(pieces: &[Vec<u8>], targets: &[Vec<u8>]) -> Haps {
+        // places of the 31-mers that the targets have once
+        let mut once: AHashMap<u64, (u32, u32, bool)> = AHashMap::new();
+        for (t, s) in targets.iter().enumerate() {
+            crate::targeted::kmers_strand(s, |i, k, rev| {
+                once.entry(k).and_modify(|v| v.0 = u32::MAX).or_insert((t as u32, i as u32, rev));
+            });
+        }
+        let mut seen: AHashSet<u64> = AHashSet::new();
+        for s in targets {
+            stretch_hashes(s, |_, h| {
+                seen.insert(h);
+            });
+        }
+        let (mut names, mut seqs, mut from, mut lifts) = (vec![], vec![], vec![], vec![]);
+        for p in pieces {
+            let mut by: AHashMap<(u32, bool), Vec<(u32, u32)>> = AHashMap::new();
+            crate::targeted::kmers_strand(p, |i, k, rev| {
+                if let Some(&(t, r, rr)) = once.get(&k).filter(|v| v.0 != u32::MAX) {
+                    by.entry((t, rev != rr)).or_default().push((i as u32, r));
+                }
+            });
+            let Some(((target, turned), mut a)) = by.into_iter().max_by_key(|e| (e.1.len(), std::cmp::Reverse(e.0))) else { continue };
+            let mut p = p.clone();
+            if turned {
+                p = aln::revcomp(&p);
+                let l = p.len() as u32;
+                a.iter_mut().for_each(|x| x.0 = l - x.0 - crate::targeted::K as u32);
+                a.reverse();
+            }
+            let mut a = collinear(&a);
+            // every 20th base is enough
+            let mut last = None;
+            a.retain(|x| {
+                let keep = last.is_none_or(|l| x.0 >= l + 20);
+                if keep {
+                    last = Some(x.0);
+                }
+                keep
+            });
+            // stretches that neither the targets nor an earlier haplotype have, with flanks
+            let mut runs: Vec<(usize, usize)> = vec![];
+            stretch_hashes(&p, |i, h| {
+                if seen.insert(h) {
+                    let (b, e) = (i.saturating_sub(FLANK), (i + D + FLANK).min(p.len()));
+                    match runs.last_mut() {
+                        Some(r) if b <= r.1 => r.1 = e,
+                        _ => runs.push((b, e)),
+                    }
+                }
+            });
+            for (b, e) in runs {
+                names.push(format!("hap{}:{b}", lifts.len()));
+                seqs.push(p[b..e].to_vec());
+                from.push((lifts.len(), b as u32));
+            }
+            lifts.push(Lift { target: target as usize, anchors: a });
+        }
+        let opts = aln::Opts { win: 11, chain_ratio: num("PJALIGN_HAPS_RATIO", 0.8), max_occ: num("PJALIGN_HAPS_OCC", 50.0) as usize, max_align: num("PJALIGN_HAPS_ALIGN", 12.0) as usize, memo: false, ..aln::Opts::sr() };
+        Haps { idx: aln::Index::new(names, seqs, opts), from, lifts }
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.idx.seqs.len(), self.idx.seqs.iter().map(|s| s.len()).sum())
+    }
+
+    /// raises the score of the read's hits on the targets to the best one among the haplotypes there;
+    /// a place that only a haplotype showed is aligned and added
+    pub fn raise(&self, idx: &aln::Index, q: &[u8], hits: &mut Vec<aln::Hit>) {
+        let full = q.len() as i32 * idx.opts.sc.a;
+        let mut up: Vec<(usize, i32, f32)> = vec![];
+        let on = self.idx.map(q);
+        let best = hits.first().map_or(full / 2 + REACH, |h| h.score).max(on.first().map_or(0, |h| h.score));
+        let floor = best - REACH;
+        for h in on {
+            if h.score < floor {
+                break;
+            }
+            let (l, b) = self.from[h.seq];
+            let l = &self.lifts[l];
+            let lead = if h.fwd { h.q_st } else { q.len() - h.q_en } as i64;
+            let Some((at, off)) = l.at(b + h.r_st as u32) else { continue };
+            let near = |z: &aln::Hit| {
+                let zl = if z.fwd { z.q_st } else { q.len() - z.q_en } as i64;
+                z.seq == l.target && z.fwd == h.fwd && ((z.r_st as i64 - zl) - (at - lead)).abs() <= off + 60
+            };
+            let i = match hits.iter().position(near) {
+                Some(i) => i,
+                None => {
+                    let s = &idx.seqs[l.target];
+                    let w0 = (at - lead - off - 60).max(0) as usize;
+                    let w1 = ((at - lead + q.len() as i64 + off + 60).max(0) as usize).min(s.len());
+                    if w0 + 60 >= w1 {
+                        continue;
+                    }
+                    let qo = if h.fwd { q.to_ascii_uppercase() } else { aln::revcomp(q) };
+                    let Some(mut z) = aln::Index::small_for(&s[w0..w1], aln::Opts::sr_single(), &qo).map(&qo).into_iter().find(|z| z.fwd) else { continue };
+                    z.seq = l.target;
+                    z.r_st += w0;
+                    z.r_en += w0;
+                    z.fwd = h.fwd;
+                    z.by_hap = true;
+                    if !h.fwd {
+                        (z.q_st, z.q_en) = (q.len() - z.q_en, q.len() - z.q_st);
+                    }
+                    hits.push(z);
+                    hits.len() - 1
+                }
+            };
+            match up.iter_mut().find(|u| u.0 == i) {
+                Some(u) => u.1 = u.1.max(h.score),
+                None => up.push((i, h.score, h.chain)),
+            }
+        }
+        for (i, s, c) in up {
+            let z = &mut hits[i];
+            if s > z.score {
+                z.raise = s - z.score;
+                z.score = s;
+                z.by_hap = true;
+                z.chain = z.chain.max(c);
+            }
+        }
+        hits.sort_by_key(|h| std::cmp::Reverse(h.score));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_of_a_known_haplotype_finds_its_locus() {
+        let mut x = 11u64;
+        let mut dna = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    b"ACGT"[(x >> 33) as usize & 3]
+                })
+                .collect()
+        };
+        let other = |b: u8| if b == b'A' { b'C' } else { b'A' };
+        // a gene with a copy that differs in 6 bases; the haplotype of the gene has 8 other ones there
+        // and 7 bases more before them
+        let mut t = dna(9000);
+        let copy: Vec<u8> = t[2000..2600].to_vec();
+        t[6000..6600].copy_from_slice(&copy);
+        for i in 0..6 {
+            t[6220 + 25 * i] = other(t[6220 + 25 * i]);
+        }
+        let mut hap = t.clone();
+        for i in 0..8 {
+            hap[2205 + 18 * i] = other(hap[2205 + 18 * i]);
+        }
+        hap.splice(1500..1500, dna(7));
+        for turned in [false, true] {
+            let piece = if turned { aln::revcomp(&hap) } else { hap.clone() };
+            let haps = Haps::build(&[piece], std::slice::from_ref(&t));
+            let idx = aln::Index::new(vec!["t".into()], vec![t.clone()], aln::Opts::sr());
+            for rev in [false, true] {
+                let mut r = hap[2207..2357].to_vec();
+                if rev {
+                    r = aln::revcomp(&r);
+                }
+                let mut h = idx.map(&r);
+                let before = h.first().map(|z| z.r_st);
+                haps.raise(&idx, &r, &mut h);
+                assert_ne!(before, Some(2200));
+                assert_eq!((h[0].score, h[0].fwd, h[0].nm), (300, !rev, 8), "{turned} {rev}");
+                assert!(h[0].r_st >= 2200 && h[0].r_en <= 2350);
+                assert!(h.len() < 2 || h[1].score < 280);
+            }
+        }
+    }
+}
