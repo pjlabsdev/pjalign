@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `pjalign-validate simulate --ends` and `eval --ends`: reads of an assembled genome are judged by both
+  ends, not by the start alone (validation/README.md). About half of the confident errors of pjalign on
+  the two real genomes were reads whose clipped start lies in an insertion; their aligned bases are at the
+  right place. Same reads and alignments, both ways to count:
+
+  | set | tool | confidently wrong, start | both ends | correct, MAPQ >= 20, both ends |
+  |---|---|---|---|---|
+  | HG002 | `--variants` | 1,485 | 769 | 1,219,751 |
+  | | without | 2,546 | 1,774 | 1,218,333 |
+  | | minimap2 | 2,971 | 2,107 | 1,218,089 |
+  | CHM13 | `--variants` | 1,458 | 676 | 1,218,342 |
+  | | without | 3,109 | 2,324 | 1,212,520 |
+  | | minimap2 | 3,518 | 2,632 | 1,212,809 |
+
 - A pair that fits a place outside the targets better as a whole is no longer always left out. If one
   mate clearly belongs to the targets, it is kept alone: its partner then lies in a sequence that the
   reference lacks, such as an inserted repeat. The mate needs two thirds of the full score, 20 61-mers of
