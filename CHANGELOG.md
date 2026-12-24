@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--variants`: the haplotypes are prepared on all cores, with a leaner table of known stretches. Start
+  with the MHC, KIR, LPA and BRCA regions 23 -> 12 s (4 threads), HG002 set 140 -> 125 s wall, same
+  output. The extra CPU time of `--variants` is 60 to 80 % (2 alternating runs), not +50 % as noted for
+  the first version.
 - Fewer confidently wrong reads with `--variants`, checked on a second genome (CHM13, below):
   - The same haplotype sequence can lie at two places, as on a haplotype without the genes between two
     copies. It counted at the first one only; now at each.
@@ -31,7 +35,7 @@
   choice between copies: the score of a pair on a haplotype counts for the place of the reference that
   the haplotype lies on (src/haps.rs). A place that a haplotype gave is compared with the whole genome,
   up to 20,000 copies of a minimizer, and needs 61-mers that nothing outside the regions has. CPU
-  about +50 % (`PJALIGN_HAPS=0`: filter only).
+  +60 to 80 % (`PJALIGN_HAPS=0`: filter only).
 - MAPQ of a mate: limited by the lead of its pair over the next pair that places this mate elsewhere
   (`PJALIGN_MATE_CAP=0`: off). A mate kept its own high MAPQ although the pair as a whole fitted
   another copy as well. For pairs with more than one difference to their place (with `--variants`:
