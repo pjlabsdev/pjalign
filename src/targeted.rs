@@ -831,6 +831,22 @@ static MATE_CLEAN: std::sync::LazyLock<Option<usize>> = std::sync::LazyLock::new
 static MATE_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MATE_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4.0));
 /// score that two mates get for forming a proper pair
 const BONUS: i32 = 33;
+/// what the comparison with the whole genome says about a pair
+enum Elsewhere {
+    /// it fits a place outside the targets better
+    Gone,
+    /// the pair does, but one mate clearly belongs to the targets, `lead` ahead of its places outside
+    Alone { mate: usize, lead: i32 },
+    /// it belongs to the targets, `lead` ahead of the best place outside (i32::MAX: none seen)
+    Here { tied: bool, lead: i32 },
+}
+/// lead of one mate over all its places outside the targets to keep it without the other (0 = off)
+static G_ALONE: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_ALONE", "").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
+/// such a mate scores at most this much below a perfect fit
+static G_ALONE_MIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_ALONE_MIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
+/// and has this many 61-mers of the targets alone
+static G_ALONE61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_ALONE61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+static G_ALONE_MQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_ALONE_MQ", "").map_or(true, |v| v != "0"));
 static G_LEAD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LEAD", "").map_or(true, |v| v != "0"));
 /// scores per 6.02 of MAPQ (as MATE_DIV) for a pair whose place only the haplotypes prefer
 static HAPS_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(14.0));
@@ -1607,14 +1623,21 @@ impl Panel {
                 G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let tc = std::time::Instant::now();
                 let p_nm = p1.map_or(0, |z| z.nm as usize) + p2.map_or(0, |z| z.nm as usize);
-                let (gone, tied, lead) = self.better_elsewhere(g, x, y, p1, p2);
+                let place = self.better_elsewhere(g, x, y, p1, p2);
                 if G_STRICT.get() > 0 {
                     crate::genome::prof_add(8, tc);
                 }
-                if gone {
+                if let Elsewhere::Alone { mate, lead } = place {
+                    let (own, other) = if mate == 0 { (&mut h1, &mut h2) } else { (&mut h2, &mut h1) };
+                    other.clear();
+                    let cap = if *G_ALONE_MQ { (6.02 * lead as f64 / *MATE_DIV).min(60.0) as u8 } else { 0 };
+                    own.iter_mut().for_each(|z| z.mapq = z.score_mapq.min(cap));
+                    return pair_records(x.name.as_bytes(), x, y, &h1, &h2, &self.names);
+                }
+                let Elsewhere::Here { tied, lead } = place else {
                     G_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return vec![];
-                }
+                };
                 if tied {
                     h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = 0);
                 } else if liftable && G_STRICT.get() == 0 && lead < i32::MAX && lead >= if gone61 { *G_LIFT61 } else { *G_LIFT } {
@@ -1650,7 +1673,7 @@ impl Panel {
     /// does the pair fit a place of the whole genome outside the targets better than its place in
     /// the targets, and if not, does it fit one as well (see G_CAP)? Both scored the same way (banded local alignment of each mate at its place; a
     /// mate without a place of its own is looked for next to its partner)
-    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> (bool, bool, i32) {
+    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> Elsewhere {
         use crate::genome::Place;
         let sc = &self.idx.opts.sc;
         let (r1, r2) = (aln::revcomp(&x.seq), aln::revcomp(&y.seq));
@@ -1748,7 +1771,7 @@ impl Panel {
         // it nearly perfectly, those of other copies (diverged by a few per cent) are left out here
         // without a look at the genome
         if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 && s_panel < sc.a * (x.seq.len() + y.seq.len()) as i32 - *EMPTY_SMIN {
-            return (true, false, 0);
+            return Elsewhere::Gone;
         }
         let mut an = vec![];
         let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
@@ -1766,6 +1789,28 @@ impl Panel {
         if strict == 0 && *HAPS_GOCC > *tiers.last().unwrap() && [p1, p2].iter().flatten().any(|z| z.by_hap) {
             tiers.push(*HAPS_GOCC);
         }
+        let mut out_seen: Vec<(Pl, Pl)> = vec![];
+        // the pair as a whole fits better outside: one of its mates can still belong here, when the
+        // other one lies in a sequence that the reference lacks (an inserted repeat)
+        let alone = |seen: &[(Pl, Pl)]| -> Elsewhere {
+            if *G_ALONE <= 0 {
+                return Elsewhere::Gone;
+            }
+            let solo = |k: usize, pl: Pl| pl.map_or(0, |(rev, d)| g.score_at(q[k].0, q[k].1, rev, d, sc));
+            let mut best = (0, 0);
+            for (k, z, h, pl) in [(0usize, x, p1, pa), (1, y, p2, pb)] {
+                let Some(h) = h else { continue };
+                let own = solo(k, pl);
+                if own < sc.a * z.seq.len() as i32 - *G_ALONE_MIN || self.count_unique61(&z.seq, *G_ALONE61) < *G_ALONE61 {
+                    continue;
+                }
+                let out = seen.iter().map(|&(a, b)| { let f = pair_full(a, b); solo(k, if k == 0 { f.2 } else { f.3 }) }).max().unwrap_or(0);
+                if own - out > best.0 && h.score_mapq > 0 {
+                    best = (own - out, k);
+                }
+            }
+            if best.0 >= *G_ALONE { Elsewhere::Alone { mate: best.1, lead: best.0 } } else { Elsewhere::Gone }
+        };
         let mut blind_done = false;
         let mut ti = 0;
         while ti < tiers.len() {
@@ -1850,6 +1895,9 @@ impl Panel {
             *n += 1;
             let (pa_, pb_) = (a.map(|p| (p.rev, p.d)), b.map(|p| (p.rev, p.d)));
             let (s, d) = pair_score(pa_, pb_);
+            if !ins {
+                out_seen.push((pa_, pb_));
+            }
             if ins {
                 if s > best_in {
                     best_in = s;
@@ -1894,10 +1942,10 @@ impl Panel {
         ti += 1;
         }
         if strict > 0 {
-            return (!(best_out > 0 && best_in >= best_out + strict), false, 0);
+            return if best_out > 0 && best_in >= best_out + strict { Elsewhere::Here { tied: false, lead: 0 } } else { Elsewhere::Gone };
         }
         if best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K) {
-            return (true, false, 0);
+            return alone(&out_seen);
         }
         let tied = *G_CAP >= 0 && best_out > 0 && best_out + *G_CAP >= best_in;
         // close call (tie or inside the margin): the base qualities decide; sequencing errors sit
@@ -1907,7 +1955,7 @@ impl Panel {
             if *G_DEBUG {
                 eprintln!("gq\t{}\t{best_in}\t{best_out}\t{qi}\t{qo}", x.name);
             }
-            return (qo > qi + *G_QUAL, tied, 0);
+            return if qo > qi + *G_QUAL { alone(&out_seen) } else { Elsewhere::Here { tied, lead: 0 } };
         }
         // lead of the pair's own place over the best place seen outside the targets (0 = none seen)
         // a proper pair there beats two mates that do not form one here by the bonus of pair_hits
@@ -1918,7 +1966,7 @@ impl Panel {
         if apart && out_pair.0.is_some() && out_pair.1.is_some() {
             best_out += BONUS;
         }
-        (false, tied, if best_out > 0 { s_panel - best_out } else { i32::MAX })
+        Elsewhere::Here { tied, lead: if best_out > 0 { s_panel - best_out } else { i32::MAX } }
     }
 }
 
