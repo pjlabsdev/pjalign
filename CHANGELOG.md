@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `--variants`: the larger lead for a place that only the haplotypes prefer is now also asked for when
+  the targets themselves fit the pair equally well elsewhere, or up to 10 points worse
+  (`PJALIGN_HAPS_NEAR`, 11; 0: only better, as before). Set on HG002, checked on CHM13:
+
+  | set, `--variants` | correct, MAPQ >= 20 | confidently wrong | minimap2: correct | wrong |
+  |---|---|---|---|---|
+  | HG002 | 1,219,656 -> 1,219,009 | 1,681 -> 1,485 | 1,217,225 | 2,971 |
+  | CHM13 | 1,218,250 -> 1,217,532 | 1,637 -> 1,458 | 1,211,923 | 3,518 |
+  | hard set | 1,247,035 -> 1,246,412 | 9 -> 8 | 1,247,419 | 46 |
+
+  21 takes 129 more wrong ones on HG002 but costs 1,161 correct ones. Reads from elsewhere and not
+  aligned ones unchanged; without `--variants` nothing changes.
 - `--variants`: the haplotypes are prepared on all cores, with a leaner table of known stretches. Start
   with the MHC, KIR, LPA and BRCA regions 23 -> 12 s (4 threads), HG002 set 140 -> 125 s wall, same
   output. The extra CPU time of `--variants` is 60 to 80 % (2 alternating runs), not +50 % as noted for
