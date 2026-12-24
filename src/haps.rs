@@ -6,6 +6,7 @@
 
 use crate::aln;
 use ahash::AHashMap;
+use rayon::prelude::*;
 
 /// length of the stretches that are compared to leave out repeated haplotypes
 const D: usize = 120;
@@ -96,63 +97,140 @@ fn collinear(a: &[(u32, u32)]) -> Vec<(u32, u32)> {
     out
 }
 
+/// places of known stretches: the places of one hash are linked, so that a hash with one place,
+/// which nearly all are, needs no list of its own
+#[derive(Default)]
+struct Seen {
+    head: AHashMap<u64, u32>,
+    /// place, target, next one of the same hash (u32::MAX: none)
+    places: Vec<(i64, u32, u32)>,
+}
+
+impl Seen {
+    fn push(&mut self, h: u64, target: u32, at: i64) {
+        let n = self.places.len() as u32;
+        let next = self.head.insert(h, n).unwrap_or(u32::MAX);
+        self.places.push((at, target, next));
+    }
+
+    fn near(&self, h: u64, target: u32, at: i64) -> bool {
+        let mut i = self.head.get(&h).copied().unwrap_or(u32::MAX);
+        while let Some(&(x, t, next)) = self.places.get(i as usize) {
+            if t == target && (x - at).abs() <= SAME {
+                return true;
+            }
+            i = next;
+        }
+        false
+    }
+}
+
+/// parts of the table of known stretches
+const PARTS: usize = 32;
+
+fn part_of(h: u64) -> usize {
+    (h >> 40) as usize % PARTS
+}
+
+fn hashes_of(s: &[u8]) -> Vec<(usize, u64)> {
+    let mut v = Vec::with_capacity(s.len());
+    stretch_hashes(s, |i, h| v.push((i, h)));
+    v
+}
+
+/// where a haplotype lies on the targets, and the haplotype in their direction
+fn place(p: &[u8], once: &AHashMap<u64, (u32, u32, bool)>) -> Option<(Lift, Vec<u8>)> {
+    let mut by: AHashMap<(u32, bool), Vec<(u32, u32)>> = AHashMap::new();
+    crate::targeted::kmers_strand(p, |i, k, rev| {
+        if let Some(&(t, r, rr)) = once.get(&k).filter(|v| v.0 != u32::MAX) {
+            by.entry((t, rev != rr)).or_default().push((i as u32, r));
+        }
+    });
+    let ((target, turned), mut a) = by.into_iter().max_by_key(|e| (e.1.len(), std::cmp::Reverse(e.0)))?;
+    let mut p = p.to_vec();
+    if turned {
+        p = aln::revcomp(&p);
+        let l = p.len() as u32;
+        a.iter_mut().for_each(|x| x.0 = l - x.0 - crate::targeted::K as u32);
+        a.reverse();
+    }
+    let mut a = collinear(&a);
+    // every 20th base is enough
+    let mut last = None;
+    a.retain(|x| {
+        let keep = last.is_none_or(|l| x.0 >= l + 20);
+        if keep {
+            last = Some(x.0);
+        }
+        keep
+    });
+    Some((Lift { target: target as usize, anchors: a }, p))
+}
+
 impl Haps {
     /// `pieces`: haplotypes of the targets, `targets`: their sequences in the reference
     pub fn build(pieces: &[Vec<u8>], targets: &[Vec<u8>]) -> Haps {
         // places of the 31-mers that the targets have once
-        let mut once: AHashMap<u64, (u32, u32, bool)> = AHashMap::new();
-        for (t, s) in targets.iter().enumerate() {
-            crate::targeted::kmers_strand(s, |i, k, rev| {
-                once.entry(k).and_modify(|v| v.0 = u32::MAX).or_insert((t as u32, i as u32, rev));
-            });
-        }
-        // stretches with the places of the targets they lie on: the same sequence at another place, as
-        // on a haplotype without the genes between two copies, is one of its own
-        let mut seen: AHashMap<u64, Vec<(u32, i64)>> = AHashMap::new();
-        for (t, s) in targets.iter().enumerate() {
-            stretch_hashes(s, |i, h| seen.entry(h).or_default().push((t as u32, i as i64)));
-        }
-        let (mut names, mut seqs, mut from, mut lifts) = (vec![], vec![], vec![], vec![]);
-        for p in pieces {
-            let mut by: AHashMap<(u32, bool), Vec<(u32, u32)>> = AHashMap::new();
-            crate::targeted::kmers_strand(p, |i, k, rev| {
-                if let Some(&(t, r, rr)) = once.get(&k).filter(|v| v.0 != u32::MAX) {
-                    by.entry((t, rev != rr)).or_default().push((i as u32, r));
-                }
-            });
-            let Some(((target, turned), mut a)) = by.into_iter().max_by_key(|e| (e.1.len(), std::cmp::Reverse(e.0))) else { continue };
-            let mut p = p.clone();
-            if turned {
-                p = aln::revcomp(&p);
-                let l = p.len() as u32;
-                a.iter_mut().for_each(|x| x.0 = l - x.0 - crate::targeted::K as u32);
-                a.reverse();
+        let once = || {
+            let mut once: AHashMap<u64, (u32, u32, bool)> = AHashMap::new();
+            for (t, s) in targets.iter().enumerate() {
+                crate::targeted::kmers_strand(s, |i, k, rev| {
+                    once.entry(k).and_modify(|v| v.0 = u32::MAX).or_insert((t as u32, i as u32, rev));
+                });
             }
-            let mut a = collinear(&a);
-            // every 20th base is enough
-            let mut last = None;
-            a.retain(|x| {
-                let keep = last.is_none_or(|l| x.0 >= l + 20);
-                if keep {
-                    last = Some(x.0);
-                }
-                keep
-            });
-            // stretches that neither the targets nor an earlier haplotype have, with flanks
-            let mut runs: Vec<(usize, usize)> = vec![];
-            let lift = Lift { target: target as usize, anchors: a };
-            stretch_hashes(&p, |i, h| {
-                let Some((at, _)) = lift.at(i as u32) else { return };
-                let v = seen.entry(h).or_default();
-                if v.iter().all(|&(t, x)| t != target || (x - at).abs() > SAME) {
-                    v.push((target, at));
-                    let (b, e) = (i.saturating_sub(FLANK), (i + D + FLANK).min(p.len()));
-                    match runs.last_mut() {
-                        Some(r) if b <= r.1 => r.1 = e,
-                        _ => runs.push((b, e)),
+            once
+        };
+        // stretches with the places of the targets they lie on: the same sequence at another place, as
+        // on a haplotype without the genes between two copies, is one of its own. In parts by hash, so
+        // that they are filled and asked in parallel
+        let seen = || {
+            let hashes: Vec<Vec<(usize, u64)>> = targets.par_iter().map(|s| hashes_of(s)).collect();
+            (0..PARTS)
+                .into_par_iter()
+                .map(|n| {
+                    let mut m = Seen::default();
+                    for (t, v) in hashes.iter().enumerate() {
+                        for &(i, h) in v.iter().filter(|x| part_of(x.1) == n) {
+                            m.push(h, t as u32, i as i64);
+                        }
                     }
+                    m
+                })
+                .collect::<Vec<_>>()
+        };
+        let (once, mut seen) = rayon::join(once, seen);
+        let placed: Vec<Option<(Lift, Vec<u8>)>> = pieces.par_iter().map(|p| place(p, &once)).collect();
+        drop(once);
+        let (mut names, mut seqs, mut from, mut lifts) = (vec![], vec![], vec![], vec![]);
+        // one haplotype after the other: which of them brings a stretch depends on the order
+        for (lift, p) in placed.into_iter().flatten() {
+            let target = lift.target as u32;
+            let hashes = hashes_of(&p);
+            // stretches that neither the targets nor an earlier haplotype have, with flanks
+            let mut new: Vec<usize> = seen
+                .par_iter_mut()
+                .enumerate()
+                .flat_map_iter(|(n, seen)| {
+                    let mut new = vec![];
+                    for &(i, h) in hashes.iter().filter(|x| part_of(x.1) == n) {
+                        let Some((at, _)) = lift.at(i as u32) else { continue };
+                        if !seen.near(h, target, at) {
+                            seen.push(h, target, at);
+                            new.push(i);
+                        }
+                    }
+                    new
+                })
+                .collect();
+            new.par_sort_unstable();
+            let mut runs: Vec<(usize, usize)> = vec![];
+            for i in new {
+                let (b, e) = (i.saturating_sub(FLANK), (i + D + FLANK).min(p.len()));
+                match runs.last_mut() {
+                    Some(r) if b <= r.1 => r.1 = e,
+                    _ => runs.push((b, e)),
                 }
-            });
+            }
             for (b, e) in runs {
                 names.push(format!("hap{}:{b}", lifts.len()));
                 seqs.push(p[b..e].to_vec());

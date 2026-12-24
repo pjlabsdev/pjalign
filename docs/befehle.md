@@ -32,7 +32,7 @@ The haplotypes also decide between the copies of a gene. A read of another allel
 different copy of the reference better than its own locus. With `--variants` a pair with differences to
 the regions is compared with the haplotypes, and the score it reaches there counts for the place of REF
 that the haplotype lies on. The records are always alignments to REF, with its coordinates. This takes
-about half as much CPU time again. `PJALIGN_HAPS=0` uses the file for the read filter only.
+60 to 80 % more CPU time and about 8 s more to start (4 threads). `PJALIGN_HAPS=0` uses the file for the read filter only.
 
 The alternate contigs of GRCh38 hold seven more MHC and many KIR haplotypes:
 
