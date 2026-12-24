@@ -829,6 +829,11 @@ static MATE_CAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::
 /// known haplotypes, where a difference that remains more often means another copy
 static MATE_CLEAN: std::sync::LazyLock<Option<usize>> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MATE_CLEAN", "").ok().and_then(|v| v.parse().ok()));
 static MATE_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MATE_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4.0));
+/// score that two mates get for forming a proper pair
+const BONUS: i32 = 33;
+static G_LEAD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LEAD", "").map_or(true, |v| v != "0"));
+/// scores per 6.02 of MAPQ (as MATE_DIV) for a pair whose place only the haplotypes prefer
+static HAPS_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(14.0));
 /// pairs without a difference to the targets are not compared with the haplotypes
 static HAPS_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_SKIP", "").map_or(true, |v| v != "0"));
 /// 61-mers of the targets alone that a pair needs to get its MAPQ back when it also has some of
@@ -905,7 +910,6 @@ static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate:
 /// aligned in a window beside it (mate rescue, as in hla-wgs). The primary hit on a decoy means the
 /// read belongs elsewhere in the genome: no record for that mate.
 pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[Target], tids: &AHashMap<String, usize>, haps: Option<&crate::haps::Haps>) -> (Vec<Hit>, Vec<Hit>) {
-    const BONUS: i32 = 33;
     const RESCUE_MIN: i32 = 40;
     let mut m = [idx.map(&x.seq), idx.map(&y.seq)];
     let qs = [&x.seq, &y.seq];
@@ -1008,6 +1012,12 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
             qpe = [Some(lift(q0)), Some(lift(q1))];
         }
     }
+    // the haplotypes put the pair at a place although the targets themselves fit it better at another
+    let against = haps.is_some() && paired.is_some_and(|(_, i, j)| {
+        let plain = |i: usize, j: usize| m[0][i].score - m[0][i].raise + m[1][j].score - m[1][j].raise;
+        let own = plain(i, j);
+        pairs.iter().any(|x| plain(x.1, x.2) > own)
+    });
     let mut out: [Vec<Hit>; 2] = [vec![], vec![]];
     let mut gone = false;
     for k in 0..2 {
@@ -1028,7 +1038,7 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         if let (Some((ps, i, j)), true) = (paired, *MATE_CAP) {
             let own = [i, j][k];
             if let Some(&(p2, ..)) = pairs.iter().find(|x| [x.1, x.2][k] != own) {
-                let div = if m[0][i].nm + m[1][j].nm <= MATE_CLEAN.unwrap_or(haps.is_none() as usize) { 2.0 } else { *MATE_DIV };
+                let div = if against { *HAPS_DIV } else if m[0][i].nm + m[1][j].nm <= MATE_CLEAN.unwrap_or(haps.is_none() as usize) { 2.0 } else { *MATE_DIV };
                 q = q.min((6.02 * (ps - p2) as f64 / div + 0.499).clamp(0.0, 60.0) as u8);
             }
         }
@@ -1593,6 +1603,7 @@ impl Panel {
                 }
                 G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let tc = std::time::Instant::now();
+                let p_nm = p1.map_or(0, |z| z.nm as usize) + p2.map_or(0, |z| z.nm as usize);
                 let (gone, tied, lead) = self.better_elsewhere(g, x, y, p1, p2);
                 if G_STRICT.get() > 0 {
                     crate::genome::prof_add(8, tc);
@@ -1603,9 +1614,17 @@ impl Panel {
                 }
                 if tied {
                     h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = 0);
-                } else if liftable && G_STRICT.get() == 0 && lead >= if gone61 { *G_LIFT61 } else { *G_LIFT } {
+                } else if liftable && G_STRICT.get() == 0 && lead < i32::MAX && lead >= if gone61 { *G_LIFT61 } else { *G_LIFT } {
                     let cap = (6.02 * lead as f64 / 2.0).min(60.0) as u8;
                     h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = z.mapq.max(z.score_mapq.min(cap)));
+                }
+                // the lead over the best place outside the targets limits the MAPQ as the lead over the
+                // next pair inside them does
+                if *G_LEAD && lead < i32::MAX && !tied {
+                    let nm = p_nm;
+                    let div = if nm <= MATE_CLEAN.unwrap_or(self.haps.is_none() as usize) { 2.0 } else { *MATE_DIV };
+                    let cap = (6.02 * lead.max(0) as f64 / div + 0.499).min(60.0) as u8;
+                    h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = z.mapq.min(cap));
                 }
             }
         }
@@ -1888,7 +1907,15 @@ impl Panel {
             return (qo > qi + *G_QUAL, tied, 0);
         }
         // lead of the pair's own place over the best place seen outside the targets (0 = none seen)
-        (false, tied, if best_out > 0 { s_panel - best_out } else { 0 })
+        // a proper pair there beats two mates that do not form one here by the bonus of pair_hits
+        let apart = match (pa, pb) {
+            (Some(a), Some(b)) => a.0 == b.0 || (a.1 - b.1).abs() > INS,
+            _ => true,
+        };
+        if apart && out_pair.0.is_some() && out_pair.1.is_some() {
+            best_out += BONUS;
+        }
+        (false, tied, if best_out > 0 { s_panel - best_out } else { i32::MAX })
     }
 }
 

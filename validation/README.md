@@ -21,7 +21,11 @@ real copy numbers. HG002 T2T v1.1 and its chain files to GRCh38 are public
     pjalign-validate simulate hg002v1.1.$h.fasta.gz --chain changes/GRCh38_to_hg002v1.1.$h.chain.gz \
       --regions R.bed --name $h --out $h --seed 11 (pat: 12) --depth-target 15 --depth-genome 0.5
 
-The files of both haplotypes are then joined with `cat`. Mates from sequence that the reference lacks
+CHM13 (T2T v2.0, one haplotype, analysis_set/chm13v2.0.fa.gz with chain/v1_nflo/grch38-chm13v2.chain in
+T2T/CHM13/assemblies of the same bucket) is the second genome: seed 21, `--depth-target 30
+--depth-genome 1`.
+
+The files of both haplotypes of HG002 are then joined with `cat`. Mates from sequence that the reference lacks
 are left out of the counts; `eval` reports those that land in the regions with MAPQ >= 20 on standard
 error. The truth is as good as the chain: in tandem repeats and copies of different number, more than
 one place can be right, for every tool alike.
