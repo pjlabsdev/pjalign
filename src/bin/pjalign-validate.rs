@@ -6,7 +6,7 @@
 //!                    [--depth-genome 2] [--seed 1] [--flank 2000]
 //!       PREFIX.R1.fq.gz / PREFIX.R2.fq.gz: pairs from the regions (+ flank) at depth-target and
 //!       from the whole reference at depth-genome (reads of paralogs and repeats elsewhere)
-//!   pjalign-validate simulate HAPLOTYPE.fa --chain REF_to_HAPLOTYPE.chain.gz --regions R.bed --out PREFIX
+//!   pjalign-validate simulate HAPLOTYPE.fa --chain REF_to_HAPLOTYPE.chain.gz --regions R.bed --out PREFIX [--ends FILE]
 //!       pairs from an assembled genome of a person instead of the reference; the chain (reference =
 //!       target) gives each read its reference position. The variants are those of the person, only
 //!       sequencing errors are added. A mate from sequence that the reference lacks carries its number
@@ -16,7 +16,7 @@
 //!       number of simulated reads that come from the regions (the denominator of eval --all)
 //!   pjalign-validate run --label NAME [--out TIMES.tsv] [--stdout FILE] -- COMMAND ARGS...
 //!       runs a command once and appends wall time, CPU time (user + system) and peak memory
-//!   pjalign-validate eval --regions R.bed --label NAME --all N ALIGNMENTS.sam [--out EVAL.tsv]
+//!   pjalign-validate eval --regions R.bed --label NAME --all N ALIGNMENTS.sam [--out EVAL.tsv] [--ends FILE]
 //!       placement against the truth in the read names, inside the regions
 //!   pjalign-validate table EVAL.tsv [--times TIMES.tsv]
 //!       markdown table of all evaluated tools (for README, paper and PR)
@@ -235,6 +235,25 @@ impl Lift {
         Some((near.chrom, near.r as i64 + 1, false))
     }
 
+    /// 1-based rightmost reference position of a read that the reference has, as `place` gives the leftmost
+    fn place_end(&self, contig: &str, a: u64, b: u64) -> Option<i64> {
+        let (chrom, ..) = self.place(contig, a, b).filter(|x| x.2)?;
+        let v = self.blocks.get(contig)?;
+        let hit = || v[v.partition_point(|x| x.h + x.n <= a)..].iter().take_while(|x| x.h < b);
+        let over = |x: &Block| (x.h + x.n).min(b) - x.h.max(a);
+        let rev = hit().max_by_key(|x| over(x))?.rev;
+        let mut same = hit().filter(|x| x.chrom == chrom && x.rev == rev);
+        Some(if rev {
+            let x = same.next()?;
+            let s = x.h.max(a);
+            x.r as i64 - (s - x.h) as i64 + (s - a) as i64 + 1
+        } else {
+            let x = same.last()?;
+            let e = (x.h + x.n).min(b) - 1;
+            (x.r + e - x.h) as i64 + (b - 1 - e) as i64 + 1
+        })
+    }
+
     /// the stretch of the haplotype that belongs to a region of the reference (from long chains)
     fn region(&self, chrom: &str, s: u64, e: u64) -> Option<(String, u64, u64)> {
         let c = self.chroms.iter().position(|x| x == chrom)?;
@@ -258,11 +277,16 @@ impl Lift {
 }
 
 fn simulate(v: &[String]) {
-    let opts = ["--chain", "--name", "--regions", "--out", "--depth-target", "--depth-genome", "--flank", "--seed"];
+    let opts = ["--chain", "--name", "--regions", "--out", "--depth-target", "--depth-genome", "--flank", "--seed", "--ends"];
     let pos = positional(v, &opts);
     let [reference] = pos[..] else { die("simulate REF.fa --regions R.bed --out PREFIX") };
     let regions = read_bed(&arg(v, "--regions").unwrap_or_else(|| die("--regions is needed")));
-    let out = arg(v, "--out").unwrap_or_else(|| die("--out is needed"));
+    // --ends alone writes the truth of a set again (same seed) without its reads
+    let mut ends = arg(v, "--ends").map(|p| io::BufWriter::new(std::fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")))));
+    let out = arg(v, "--out");
+    if out.is_none() && ends.is_none() {
+        die("--out is needed");
+    }
     let dt: f64 = arg(v, "--depth-target").and_then(|x| x.parse().ok()).unwrap_or(30.0);
     let dg: f64 = arg(v, "--depth-genome").and_then(|x| x.parse().ok()).unwrap_or(2.0);
     let flank: u64 = arg(v, "--flank").and_then(|x| x.parse().ok()).unwrap_or(2000);
@@ -272,7 +296,7 @@ fn simulate(v: &[String]) {
     eprintln!("pjalign-validate: loading {reference}");
     let fa = load_fasta(reference);
     let gz = |p: String| flate2::write::GzEncoder::new(io::BufWriter::new(std::fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")))), flate2::Compression::fast());
-    let (mut w1, mut w2) = (gz(format!("{out}.R1.fq.gz")), gz(format!("{out}.R2.fq.gz")));
+    let mut w = out.as_ref().map(|out| [gz(format!("{out}.R1.fq.gz")), gz(format!("{out}.R2.fq.gz"))]);
     // sampling plan: (contig, start, end, pairs)
     let mut plan: Vec<(usize, u64, u64, u64)> = vec![];
     for (c, s, e) in &regions {
@@ -327,7 +351,15 @@ fn simulate(v: &[String]) {
                     format!("{hap}{n}:{}:{}:{}:{o}{lost}", chrom.map_or("none", |c| l.chroms[c].as_str()), pos[0], pos[1])
                 }
             };
-            for (w, r) in [(&mut w1, &r1), (&mut w2, &r2)] {
+            // pairs with a mate whose two ends are not one read length apart on the reference
+            if let (Some(f), Some(l)) = (&mut ends, &lift) {
+                let e = [p1, p2].map(|p| l.place_end(name, p - 1, p - 1 + rl as u64).unwrap_or(0));
+                let s = truth(&id).map_or([0; 2], |x| x.1);
+                if (0..2).any(|k| e[k] > 0 && e[k] != s[k] + rl as i64 - 1) {
+                    writeln!(f, "{id}\t{}\t{}", e[0], e[1]).unwrap();
+                }
+            }
+            for (w, r) in w.iter_mut().flatten().zip([&r1, &r2]) {
                 w.write_all(format!("@{id}\n").as_bytes()).unwrap();
                 w.write_all(&r.0).unwrap();
                 w.write_all(b"\n+\n").unwrap();
@@ -337,9 +369,13 @@ fn simulate(v: &[String]) {
             made += 1;
         }
     }
-    w1.finish().unwrap().flush().unwrap();
-    w2.finish().unwrap().flush().unwrap();
-    eprintln!("pjalign-validate: {n} read pairs in {out}.R1.fq.gz / {out}.R2.fq.gz");
+    if let Some(mut f) = ends {
+        f.flush().unwrap();
+    }
+    for w in w.into_iter().flatten() {
+        w.finish().unwrap().flush().unwrap();
+    }
+    eprintln!("pjalign-validate: {n} read pairs{}", out.map_or(String::new(), |o| format!(" in {o}.R1.fq.gz / {o}.R2.fq.gz")));
 }
 
 #[derive(Default, Clone, Copy)]
@@ -379,6 +415,22 @@ fn leading_clip(cigar: &str) -> i64 {
     0
 }
 
+/// bases from the leftmost to the rightmost one of the read on the reference, clipped ends included
+fn span(cigar: &str) -> i64 {
+    let (mut n, mut t) = (0i64, 0i64);
+    for c in cigar.chars() {
+        if let Some(d) = c.to_digit(10) {
+            n = n * 10 + d as i64;
+        } else {
+            if matches!(c, 'M' | 'D' | 'N' | '=' | 'X' | 'S' | 'H') {
+                t += n;
+            }
+            n = 0;
+        }
+    }
+    t
+}
+
 fn append(out: Option<String>, head: &str, line: &str) {
     match out {
         Some(o) => {
@@ -394,7 +446,7 @@ fn append(out: Option<String>, head: &str, line: &str) {
 }
 
 fn eval(v: &[String]) {
-    let opts = ["--regions", "--label", "--out", "--all", "--exclude", "--tol"];
+    let opts = ["--regions", "--label", "--out", "--all", "--exclude", "--tol", "--ends"];
     let tol: i64 = arg(v, "--tol").and_then(|x| x.parse().ok()).unwrap_or(TOL);
     let regions = read_bed(&arg(v, "--regions").unwrap_or_else(|| die("--regions is needed")));
     let label = arg(v, "--label").unwrap_or_else(|| "tool".into());
@@ -405,9 +457,15 @@ fn eval(v: &[String]) {
     let exclude: std::collections::HashSet<(String, u8)> = arg(v, "--exclude")
         .map(|p| std::fs::read_to_string(&p).unwrap_or_else(|e| die(&format!("{p}: {e}"))).lines().filter_map(|l| { let (a, b) = l.split_once('\t')?; Some((a.to_string(), b.parse().ok()?)) }).collect())
         .unwrap_or_default();
+    // where the right ends of the reads lie (simulate --ends): a read is then right when one of its two
+    // ends is. Behind an insertion that the reference lacks, the start alone says nothing
+    let ends: Option<HashMap<String, [i64; 2]>> = arg(v, "--ends").map(|p| {
+        let t = std::fs::read_to_string(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        t.lines().filter_map(|l| { let mut f = l.split('\t'); Some((f.next()?.to_string(), [f.next()?.parse().ok()?, f.next()?.parse().ok()?])) }).collect()
+    });
     let inside = |c: &str, p: i64| regions.iter().any(|(rc, s, e)| rc == c && p > *s as i64 && p <= *e as i64);
-    // primary alignment per (read, mate): chrom, leftmost incl. clips, mapq
-    let mut prim: HashMap<(String, u8), (String, i64, u8)> = HashMap::new();
+    // primary alignment per (read, mate): chrom, leftmost and rightmost incl. clips, mapq
+    let mut prim: HashMap<(String, u8), (String, i64, i64, u8)> = HashMap::new();
     let r: Box<dyn BufRead> = if path == "-" { Box::new(BufReader::new(io::stdin())) } else { Box::new(BufReader::with_capacity(1 << 20, std::fs::File::open(path).unwrap_or_else(|e| die(&format!("{path}: {e}"))))) };
     for l in r.lines() {
         let l = l.unwrap();
@@ -421,16 +479,17 @@ fn eval(v: &[String]) {
         }
         let mate = if flag & 0x80 != 0 { 1 } else { 0 };
         let pos: i64 = f[3].parse().unwrap_or(0) - leading_clip(f[5]);
-        prim.insert((f[0].to_string(), mate), (f[2].to_string(), pos, f[4].parse().unwrap_or(0)));
+        prim.insert((f[0].to_string(), mate), (f[2].to_string(), pos, pos + span(f[5]) - 1, f[4].parse().unwrap_or(0)));
     }
     // reads from inside the regions are judged one by one; those the tool did not report at all
     // are the difference to --all (from `count`)
     let mut gap = [0u64; 2];
     let (mut tin, mut tout) = (Tally::default(), Tally::default());
-    for (key, (c, p, q)) in &prim {
+    for (key, (c, p, pe, q)) in &prim {
         let Some((tc, tp)) = truth(&key.0) else { continue };
         let t = tp[key.1 as usize];
-        let ok = *c == tc && (p - t).abs() <= tol;
+        let end = || ends.as_ref().and_then(|m| m.get(&key.0)).map(|e| e[key.1 as usize]).filter(|&e| e > 0);
+        let ok = *c == tc && ((p - t).abs() <= tol || end().is_some_and(|e| (pe - e).abs() <= tol));
         if exclude.contains(key) {
             continue;
         }
@@ -674,5 +733,15 @@ mod tests {
         assert_eq!(at(300, 320), Some(("chr2", 131, true)));
         assert!(at(500, 520).is_some_and(|x| !x.2));
         assert!(l.place("other", 0, 10).is_none());
+        // the right end: over the 10 extra bases it lies 10 bases closer than the read is long
+        let end = |a, b| l.place_end("h", a, b);
+        assert_eq!((at(90, 115), end(90, 115)), (Some(("chr1", 191, true)), Some(205)));
+        assert_eq!((end(0, 20), end(380, 400), end(300, 320)), (Some(120), Some(70), Some(150)));
+        assert_eq!((end(98, 110), end(500, 520)), (None, None));
+    }
+
+    #[test]
+    fn span_counts_reference_and_clips() {
+        assert_eq!((span("38S112M"), span("10M5I20M7D30M5S"), span("*")), (150, 72, 0));
     }
 }

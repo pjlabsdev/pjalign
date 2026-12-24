@@ -25,6 +25,14 @@ CHM13 (T2T v2.0, one haplotype, analysis_set/chm13v2.0.fa.gz with chain/v1_nflo/
 T2T/CHM13/assemblies of the same bucket) is the second genome: seed 21, `--depth-target 30
 --depth-genome 1`.
 
+`simulate --ends FILE` also writes where the right end of a read lies when that is not one read length from
+its start; without `--out` it writes only this file, so the truth of a set can be made again from its
+seed. With `eval --ends FILE` a read is right when its start **or** its right end (soft clips included) lies
+within 20 bases of its origin. A read that starts in an insertion which the reference lacks has all its
+aligned bases at the right place, but its start does not: by the start alone it counts as wrong, for
+every tool. The files of the two haplotypes are joined with `cat` too. All numbers without the note "both
+ends" count the start alone.
+
 The files of both haplotypes of HG002 are then joined with `cat`. Mates from sequence that the reference lacks
 are left out of the counts; `eval` reports those that land in the regions with MAPQ >= 20 on standard
 error. The truth is as good as the chain: in tandem repeats and copies of different number, more than
