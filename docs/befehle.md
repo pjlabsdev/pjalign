@@ -73,6 +73,8 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_G_CANDS=n` / `PJALIGN_G_IN=n` / `PJALIGN_G_BAND=w` | places scored per side (128), single-mate places in the targets (8), band of the scoring (12) |
 | `PJALIGN_G_WIN=n` | places outside the targets per repeat mate whose partner is looked up in the insert window (500, 0 = off) |
 | `PJALIGN_G_TIE_K=n` | a pair tied between the targets and outside is left out when n (6) places outside tie (0 = off) |
+| `PJALIGN_G_CAP=n` | a pair that stays although a place outside the targets fits it as well, to within n (0) points, gets MAPQ 0 (-1 = off) |
+| `PJALIGN_G_FEW61=n` | confident pairs with a difference to the targets and fewer than n (30) 61-mers that only the targets have are checked against the whole genome too (0 = off) |
 | `PJALIGN_G_QUAL=s` | close calls: left out when the quality-aware score outside is more than s/16 points higher (16, -1 = off) |
 | `PJALIGN_G_FAST=0` | always the banded dynamic programming in the whole-genome check (same output, slower) |
 | `PJALIGN_SMALL_INDEX=n` | indexes under n bytes (262144) are built in the calling thread |

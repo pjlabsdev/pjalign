@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Whole-genome check: a pair that stays although a place outside the targets fits it as well gets
+  MAPQ 0 (`PJALIGN_G_CAP=0`, -1 = off), and confident pairs with a difference to the targets and
+  fewer than 30 61-mers of the targets alone are checked too (`PJALIGN_G_FEW61`, 0 = off). Hard set,
+  all 1,268,030 reads, no exclusion list: from elsewhere with MAPQ >= 20 5 -> 2 (minimap2 3),
+  correct with MAPQ >= 20 1,247,848 -> 1,247,841 (minimap2 1,247,419), from elsewhere with
+  MAPQ < 20 21 -> 22 (minimap2 20), the rest unchanged; CPU about 10 % more. The gain is two pairs
+  from this set, so it is small evidence. 62 instead of 30: same output, 45 % more CPU; 15: 4 from
+  elsewhere; checking every pair (`PJALIGN_G_MQ=61`): same 2, five times the CPU. BRCA1/2 set
+  unchanged.
+- Correction to the numbers further down: "not aligned" and "from elsewhere" leave out 13,612 reads
+  of the regions (`eval --exclude`, reads with a copy within 2 bases). Over all reads pjalign leaves
+  190 unaligned and minimap2 110. minimap2 places the 104 extra ones of the excluded reads outside
+  the regions, at a wrong place.
+
 - Whole-genome check: of the candidate places only the first 16 (second tries) or 128 of each kind
   (inside, outside the targets) are scored; candidates below that count of their kind are dropped
   before the stable sort (`PJALIGN_CANDS_TRIM`, 0 = sort all, up to 100,000 for a pair in an L1).

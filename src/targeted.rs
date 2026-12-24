@@ -738,6 +738,10 @@ static GENOME_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate:
 static G_OCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_OCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(200));
 static G_MARGIN: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MARGIN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
 static G_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+/// a pair that stays although it fits a place outside the targets as well as its own to within this
+/// many points gets MAPQ 0 (-1 = off)
+static G_CAP: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CAP", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static G_FEW61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FEW61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(30));
 static G_PLACES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_PLACES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX));
 static G_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
 static G_IN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_IN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
@@ -1262,8 +1266,13 @@ impl Panel {
     }
 
     fn unique61_known(&self, s: &[u8]) -> bool {
+        self.count_unique61(s, *U61_MIN) >= *U61_MIN
+    }
+
+    /// 61-mers of the read that occur in the panel and nowhere else in the genome, counted up to `stop`
+    fn count_unique61(&self, s: &[u8], stop: u32) -> u32 {
         U61_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Some(b) = ELSEWHERE.get() else { return false };
+        let Some(b) = ELSEWHERE.get() else { return 0 };
         let inp = |k: u64| pbit_hashes(k).iter().all(|&i| self.pbits[i >> 6] >> (i & 63) & 1 != 0);
         // the filter words are requested side by side before they are read (cache misses in two
         // filters of 2 GB): first the panel words of all 61-mers, then the genome words of those in
@@ -1283,12 +1292,12 @@ impl Panel {
             for &k in ks.iter() {
                 if !bloom_has(b, k) {
                     n += 1;
-                    if n >= *U61_MIN {
+                    if n >= stop {
                         break;
                     }
                 }
             }
-            n >= *U61_MIN
+            n
         })
     }
 
@@ -1371,7 +1380,7 @@ impl Panel {
                 }
         if let Some(g) = crate::genome::G.get() {
             let (p1, p2) = (h1.iter().find(|z| !z.supp), h2.iter().find(|z| !z.supp));
-            if (p1.is_some() || p2.is_some()) && (G_STRICT.get() > 0 || [p1, p2].iter().any(|p| p.map_or(true, |z| z.mapq < *G_MQ))) {
+            if (p1.is_some() || p2.is_some()) && (G_STRICT.get() > 0 || [p1, p2].iter().any(|p| p.map_or(true, |z| z.mapq < *G_MQ)) || self.few_unique61(x, y, p1, p2)) {
                 // a second-try pair whose records already fall short of a perfect fit by more than
                 // EMPTY_SMIN (a mismatch costs a + b, a clipped base a) needs no look at the genome
                 if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 {
@@ -1385,7 +1394,7 @@ impl Panel {
                 }
                 G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let tc = std::time::Instant::now();
-                let gone = self.better_elsewhere(g, x, y, p1, p2);
+                let (gone, tied) = self.better_elsewhere(g, x, y, p1, p2);
                 if G_STRICT.get() > 0 {
                     crate::genome::prof_add(8, tc);
                 }
@@ -1393,15 +1402,31 @@ impl Panel {
                     G_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return vec![];
                 }
+                if tied {
+                    h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = 0);
+                }
             }
         }
         pair_records(x.name.as_bytes(), x, y, &h1, &h2, &self.names)
     }
 
+    /// a confident pair with differences to the targets and few 61-mers of the targets alone: one
+    /// base that sets the targets apart from a copy elsewhere is in up to 61 of them, and a second
+    /// difference of the pair can make the copy fit as well (PJALIGN_G_FEW61, 30, 0 = off;
+    /// 62 looks at more pairs with the same result on the whole-genome set)
+    fn few_unique61(&self, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> bool {
+        let few = *G_FEW61;
+        if few == 0 || ELSEWHERE.get().is_none() || p1.map_or(0, |z| z.nm) + p2.map_or(0, |z| z.nm) == 0 {
+            return false;
+        }
+        let n = self.count_unique61(&x.seq, few);
+        n < few && n + self.count_unique61(&y.seq, few - n) < few
+    }
+
     /// does the pair fit a place of the whole genome outside the targets better than its place in
-    /// the targets? Both scored the same way (banded local alignment of each mate at its place; a
+    /// the targets, and if not, does it fit one as well (see G_CAP)? Both scored the same way (banded local alignment of each mate at its place; a
     /// mate without a place of its own is looked for next to its partner)
-    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> bool {
+    fn better_elsewhere(&self, g: &crate::genome::Genome, x: &Fq, y: &Fq, p1: Option<&Hit>, p2: Option<&Hit>) -> (bool, bool) {
         use crate::genome::Place;
         let sc = &self.idx.opts.sc;
         let (r1, r2) = (aln::revcomp(&x.seq), aln::revcomp(&y.seq));
@@ -1499,7 +1524,7 @@ impl Panel {
         // it nearly perfectly, those of other copies (diverged by a few per cent) are left out here
         // without a look at the genome
         if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 && s_panel < sc.a * (x.seq.len() + y.seq.len()) as i32 - *EMPTY_SMIN {
-            return true;
+            return (true, false);
         }
         let mut an = vec![];
         let (mut best_in, mut best_out, mut at_out) = (s_panel, 0, 0i64);
@@ -1640,11 +1665,12 @@ impl Panel {
         ti += 1;
         }
         if strict > 0 {
-            return !(best_out > 0 && best_in >= best_out + strict);
+            return (!(best_out > 0 && best_in >= best_out + strict), false);
         }
         if best_out > best_in + *G_MARGIN || (*G_TIE_K > 0 && best_out == best_in && ties_out.len() >= *G_TIE_K) {
-            return true;
+            return (true, false);
         }
+        let tied = *G_CAP >= 0 && best_out > 0 && best_out + *G_CAP >= best_in;
         // close call (tie or inside the margin): the base qualities decide; sequencing errors sit
         // on low qualities, differences between copies on any
         if *G_QUAL >= 0 && best_out > 0 && best_out >= best_in && out_pair.0.or(out_pair.1).is_some() {
@@ -1652,9 +1678,9 @@ impl Panel {
             if *G_DEBUG {
                 eprintln!("gq\t{}\t{best_in}\t{best_out}\t{qi}\t{qo}", x.name);
             }
-            return qo > qi + *G_QUAL;
+            return (qo > qi + *G_QUAL, tied);
         }
-        false
+        (false, tied)
     }
 }
 
