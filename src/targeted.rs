@@ -744,8 +744,9 @@ static G_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::switch
 /// many points gets MAPQ 0 (-1 = off)
 static G_CAP: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CAP", "").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 /// a proper pair whose place beats every place outside the targets by at least this many score points
-/// keeps its MAPQ even without 31-mers of the targets alone (0 = off)
-static G_LIFT: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LIFT", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
+/// keeps its MAPQ even without 31-mers of the targets alone (0 = off; 10 let two pairs of an assembled
+/// genome, HG002, through that come from a copy elsewhere)
+static G_LIFT: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LIFT", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
 /// the same for a pair with 61-mers of places outside the targets (10 gave two confident errors on a
 /// second simulated set, 20 none)
 static G_LIFT61: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LIFT61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
