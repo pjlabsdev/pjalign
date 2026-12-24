@@ -22,7 +22,7 @@ use ahash::{AHashMap, AHashSet};
 use rayon::prelude::*;
 use std::io::{self, BufRead, BufReader};
 
-const K: usize = 31;
+pub(crate) const K: usize = 31;
 
 pub struct Target {
     pub name: String,
@@ -115,6 +115,25 @@ fn kmers_while(s: &[u8], mut f: impl FnMut(u64) -> bool) {
 fn read_fasta_region(fa: &mut noodles::fasta::io::IndexedReader<noodles::fasta::io::BufReader<std::fs::File>>, chrom: &str, s: u64, e: u64) -> io::Result<Vec<u8>> {
     let region: noodles::core::Region = format!("{chrom}:{}-{e}", s + 1).parse().map_err(io::Error::other)?;
     Ok(fa.query(&region)?.sequence().as_ref().iter().map(|b| b.to_ascii_uppercase()).collect())
+}
+
+/// 31-mers with their start and whether the canonical form is the reverse complement
+pub(crate) fn kmers_strand(s: &[u8], mut f: impl FnMut(usize, u64, bool)) {
+    let mask = (1u64 << (2 * K)) - 1;
+    let (mut fw, mut rv, mut valid) = (0u64, 0u64, 0usize);
+    for (i, &c) in s.iter().enumerate() {
+        match enc(c) {
+            Some(x) => {
+                fw = ((fw << 2) | x) & mask;
+                rv = (rv >> 2) | ((3 - x) << (2 * (K - 1)));
+                valid += 1;
+                if valid >= K {
+                    f(i + 1 - K, fw.min(rv), rv < fw);
+                }
+            }
+            None => valid = 0,
+        }
+    }
 }
 
 /// canonical k-mers up to 63 bases, hashed to 64 bits, with their start offset (k-mers with N skipped)
@@ -727,6 +746,10 @@ pub struct Hit {
     pub nm: i32,
     /// the MAPQ from the scores alone, before the rules for reads that may come from elsewhere
     pub score_mapq: u8,
+    /// what a known haplotype of this place adds to the score of the alignment
+    pub raise: i32,
+    /// the place was found or raised by a known haplotype
+    pub by_hap: bool,
 }
 
 /// One mate's alignment as a record: soft clips, M/I/D CIGAR, position on the chromosome
@@ -748,7 +771,7 @@ pub fn to_hit(h: &aln::Hit, qlen: usize, targets: &[Target], tids: &AHashMap<Str
         push(l, match op { b'=' | b'X' => 'M', b'I' => 'I', _ => 'D' });
     }
     push((qlen - lead - (h.q_en - h.q_st)) as u32, 'S');
-    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32, score_mapq: mapq }
+    Hit { tid: tids[&t.chrom], pos: t.start + h.r_st as u64, end: t.start + h.r_en as u64, rev: !h.fwd, mapq, cigar, supp, nm: h.nm as i32, score_mapq: mapq, raise: h.raise, by_hap: h.by_hap }
 }
 
 /// mapping quality in the manner of minimap2 (sr): the best score against the best competing score on
@@ -799,6 +822,24 @@ static FB_GONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::s
 static FB_GONE_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_GONE_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4));
 static FB_NM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_FB_NM", "").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
 static PAIR_MQ: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_PAIR_MQ", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+/// the lead of a pair over the next one that places a mate elsewhere limits the mate's MAPQ
+/// (PJALIGN_MATE_CAP=0: off, as before); scores per 6.02 of MAPQ for a pair with differences
+static MATE_CAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MATE_CAP", "").map_or(true, |v| v != "0"));
+/// differences up to which a pair counts as fitting its place exactly (MATE_DIV): one, and none with
+/// known haplotypes, where a difference that remains more often means another copy
+static MATE_CLEAN: std::sync::LazyLock<Option<usize>> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MATE_CLEAN", "").ok().and_then(|v| v.parse().ok()));
+static MATE_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MATE_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(4.0));
+/// pairs without a difference to the targets are not compared with the haplotypes
+static HAPS_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_SKIP", "").map_or(true, |v| v != "0"));
+/// 61-mers of the targets alone that a pair needs to get its MAPQ back when it also has some of
+/// places outside and a known haplotype gave it its place
+static HAPS_GONE61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_GONE61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(10));
+/// copy limit of the genome's minimizers for such a pair
+static HAPS_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20000));
+/// such a pair with fewer 61-mers of the targets alone is compared with the whole genome
+static HAPS_CHECK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_CHECK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(61));
+/// such a pair with fewer gets MAPQ 0
+static HAPS_FEW61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_FEW61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
 static MQ_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_MQ_DEBUG").is_ok());
 static OLD_MAPQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_MAPQ", "BRCA12_MAPQ").is_ok_and(|v| v == "old"));
 static OLD_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_RESCUE", "BRCA12_RESCUE").is_ok_and(|v| v == "old"));
@@ -863,11 +904,20 @@ static NO_RESCUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate:
 /// earns a bonus as in paired mapping (hla-wgs panel: 33); a mate without a hit next to its partner is
 /// aligned in a window beside it (mate rescue, as in hla-wgs). The primary hit on a decoy means the
 /// read belongs elsewhere in the genome: no record for that mate.
-pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[Target], tids: &AHashMap<String, usize>) -> (Vec<Hit>, Vec<Hit>) {
+pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[Target], tids: &AHashMap<String, usize>, haps: Option<&crate::haps::Haps>) -> (Vec<Hit>, Vec<Hit>) {
     const BONUS: i32 = 33;
     const RESCUE_MIN: i32 = 40;
     let mut m = [idx.map(&x.seq), idx.map(&y.seq)];
     let qs = [&x.seq, &y.seq];
+    if let Some(hp) = haps {
+        // a pair that the targets hold without a difference needs no other haplotype
+        let perfect = *HAPS_SKIP && (0..2).all(|k| m[k].first().is_some_and(|h| h.seq < n_targets && h.score >= idx.opts.sc.a * qs[k].len() as i32));
+        for k in 0..2 {
+            if !perfect {
+                hp.raise(idx, qs[k], &mut m[k]);
+            }
+        }
+    }
     // mate rescue next to the partner's best hit
     for mate in 0..2 {
         if *NO_RESCUE {
@@ -972,6 +1022,15 @@ pub fn pair_hits(idx: &aln::Index, n_targets: usize, x: &Fq, y: &Fq, targets: &[
         let mut q = mapq_of(p.score, s2, p);
         if paired.is_some() {
             q = qpe[k].unwrap_or(q).max(q);
+        }
+        // the mate's own margin says nothing when the pair fits as well with this mate at another copy:
+        // the best proper pair that places this mate elsewhere limits its MAPQ too
+        if let (Some((ps, i, j)), true) = (paired, *MATE_CAP) {
+            let own = [i, j][k];
+            if let Some(&(p2, ..)) = pairs.iter().find(|x| [x.1, x.2][k] != own) {
+                let div = if m[0][i].nm + m[1][j].nm <= MATE_CLEAN.unwrap_or(haps.is_none() as usize) { 2.0 } else { *MATE_DIV };
+                q = q.min((6.02 * (ps - p2) as f64 / div + 0.499).clamp(0.0, 60.0) as u8);
+            }
         }
         if q >= 20 && from_elsewhere(idx, p, qs[k]) {
             gone = true;
@@ -1128,6 +1187,8 @@ pub struct Panel {
     pbits: Vec<u64>,
     /// 31-mers of the decoys, 2^29 bits, two hashes (only with PJALIGN_ALIGN_T)
     dbits: Vec<u64>,
+    /// known haplotypes of the targets (`--variants`; PJALIGN_HAPS=0: only in the read filter)
+    haps: Option<crate::haps::Haps>,
     /// decoy loci: chromosome, start, end (0-based)
     pub decoys: Vec<(String, u64, u64)>,
 }
@@ -1251,7 +1312,12 @@ impl Panel {
         } else {
             vec![]
         };
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, ubits, pbits, dbits, unique: Some(screen), decoys: scan.decoys })
+        let haps = (!var_seqs.is_empty() && !crate::switch("PJALIGN_HAPS", "").is_ok_and(|v| v == "0")).then(|| crate::haps::Haps::build(&var_seqs, &idx.seqs[..n_targets]));
+        if let Some(h) = &haps {
+            let (n, b) = h.size();
+            eprintln!("pjalign: haplotypes: {n} stretches ({} kb) ({:.0} s)", b / 1000, t0.elapsed().as_secs_f64());
+        }
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, haps, ubits, pbits, dbits, unique: Some(screen), decoys: scan.decoys })
     }
 
     /// panel mode: every sequence of a small FASTA is a target, coordinates are on these sequences
@@ -1274,7 +1340,7 @@ impl Panel {
         let targets = seqs.iter().map(|s| Target { name: s.0.clone(), seq: vec![], chrom: s.0.clone(), start: 0 }).collect();
         let n_targets = seqs.len();
         let idx = aln::Index::new(seqs.iter().map(|s| s.0.clone()).collect(), seqs.into_iter().map(|s| s.1).collect(), aln::Opts::sr());
-        Ok(Panel { contigs, names, tids, targets, n_targets, idx, unique: None, ubits: vec![], pbits: vec![], dbits: vec![], decoys: vec![] })
+        Ok(Panel { contigs, names, tids, targets, n_targets, idx, haps: None, unique: None, ubits: vec![], pbits: vec![], dbits: vec![], decoys: vec![] })
     }
 
     /// does a read carry at least two genome-unique 31-mers of the targets (always true in panel mode)
@@ -1433,7 +1499,7 @@ impl Panel {
             return vec![];
         }
                 aln::OCC_DROPPED.set(false);
-                let (mut h1, mut h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
+                let (mut h1, mut h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids, self.haps.as_ref());
                 // the anchor limit (PJALIGN_MAX_OCC) can hide the true copy of a read from a paralog:
                 // a confident mate with OCC_RETRY_NM or more differences is aligned again with all anchors.
                 // Whole-genome set: 3 (default) 83 -> 105 s, confidently wrong 5 -> 2, from elsewhere with
@@ -1445,7 +1511,7 @@ impl Panel {
                 {
                     OCC_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     aln::OCC_OVERRIDE.set(*OCC_RETRY_MAX);
-                    (h1, h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids);
+                    (h1, h2) = pair_hits(&self.idx, self.n_targets, x, y, &self.targets, &self.tids, self.haps.as_ref());
                     aln::OCC_OVERRIDE.set(0);
                 }
                 // a read without genome-unique 31-mers of its own could come from a copy outside the
@@ -1487,7 +1553,24 @@ impl Panel {
                 let (q1, q2) = (self.has_unique2(&x.seq), self.has_unique2(&y.seq));
                 // the look at the whole genome below can give the MAPQ back (G_LIFT)
                 let gone61 = [&h1, &h2].iter().any(|h| h.iter().any(|z| !z.supp && z.mapq == 0 && z.score_mapq > 0));
-                let liftable = *G_LIFT > 0 && proper && !u1 && !u2 && !p1 && !p2;
+                let mut liftable = *G_LIFT > 0 && proper && !u1 && !u2 && !p1 && !p2;
+                // a place that a known haplotype lifted counts as sure only with 61-mers that nothing
+                // outside the targets has: young repeats have copies that no index of the genome shows.
+                // With few of them the pair is compared with the genome in any case.
+                let mut raised = h1.iter().chain(h2.iter()).any(|z| !z.supp && z.by_hap);
+                if raised && ELSEWHERE.get().is_some() {
+                    let stop = (*HAPS_FEW61).max(*HAPS_CHECK);
+                    let mut n = self.count_unique61(&x.seq, stop);
+                    if n < stop {
+                        n += self.count_unique61(&y.seq, stop - n);
+                    }
+                    liftable &= !gone61 || n >= *HAPS_GONE61;
+                    if n < *HAPS_FEW61 {
+                        liftable = false;
+                        h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = 0);
+                    }
+                    raised = n < *HAPS_CHECK;
+                }
                 for (h, own, mate, mate_partial, mate_unaligned) in [(&mut h1, q1, q2, p2, u2), (&mut h2, q2, q1, p1, u1)] {
                     let by_pair = *PAIR_UNIQ && proper && mate && !mate_partial;
                     if (!own && !by_pair) || mate_unaligned {
@@ -1496,7 +1579,7 @@ impl Panel {
                 }
         if let Some(g) = crate::genome::G.get() {
             let (p1, p2) = (h1.iter().find(|z| !z.supp), h2.iter().find(|z| !z.supp));
-            if (p1.is_some() || p2.is_some()) && (G_STRICT.get() > 0 || [p1, p2].iter().any(|p| p.map_or(true, |z| z.mapq < *G_MQ)) || self.few_unique61(x, y, p1, p2)) {
+            if (p1.is_some() || p2.is_some()) && (raised || G_STRICT.get() > 0 || [p1, p2].iter().any(|p| p.map_or(true, |z| z.mapq < *G_MQ)) || self.few_unique61(x, y, p1, p2)) {
                 // a second-try pair whose records already fall short of a perfect fit by more than
                 // EMPTY_SMIN (a mismatch costs a + b, a clipped base a) needs no look at the genome
                 if G_STRICT.get() > 0 && *EMPTY_SMIN >= 0 {
@@ -1638,7 +1721,7 @@ impl Panel {
             t
         };
         let (pa, pb) = (p1.and_then(diag), p2.and_then(diag));
-        let s_panel = pair_score(pa, pb).0;
+        let s_panel = pair_score(pa, pb).0 + p1.map_or(0, |z| z.raise) + p2.map_or(0, |z| z.raise);
         // a second-try pair (strict) comes from a copy of a repeat: the reads of the target copy fit
         // it nearly perfectly, those of other copies (diverged by a few per cent) are left out here
         // without a look at the genome
@@ -1655,6 +1738,11 @@ impl Panel {
         let strict = G_STRICT.get();
         if strict > 0 && *EMPTY_GOCC > *tiers.last().unwrap() {
             tiers.push(*EMPTY_GOCC);
+        }
+        // a place that a known haplotype lifted: the true copy of a young repeat can have only
+        // minimizers over the copy limit
+        if strict == 0 && *HAPS_GOCC > *tiers.last().unwrap() && [p1, p2].iter().flatten().any(|z| z.by_hap) {
+            tiers.push(*HAPS_GOCC);
         }
         let mut blind_done = false;
         let mut ti = 0;

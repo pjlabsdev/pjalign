@@ -2,16 +2,35 @@
 
 ## Unreleased
 
-- `--variants FILE.fa`: other haplotypes of the regions for the read filter (docs/befehle.md). A
-  read of an allele far from the reference had no 31-mers of the regions and was left out. With the
-  alternate contigs of GRCh38 for chr6 and chr19 (59 contigs, 1,061,647 new 31-mers), HG002,
-  1,247,376 reads of the regions: not aligned 3,624 -> 2,031 (minimap2 719), placed correctly
-  1,228,413 -> 1,229,885 (1,229,121), correct with MAPQ >= 20 1,218,383 -> 1,219,455 (1,217,225),
-  confidently wrong 3,047 -> 3,086 (2,971), from elsewhere with MAPQ >= 20 0. minimap2 places 1,124
-  of the 2,031 at a wrong place and 237 at the right one with MAPQ >= 20. Hard set (simulated from
-  the reference): not aligned 169 -> 171, correct with MAPQ >= 20 1,249,635 -> 1,249,637,
-  confidently wrong 12. Without the option the output is unchanged. HG002 is one person; none of the
-  alternate contigs comes from it.
+- `--variants FILE.fa`: known haplotypes of the regions (docs/befehle.md). They serve the read filter
+  (a read of an allele far from the reference had no 31-mers of the regions and was left out) and the
+  choice between copies: the score of a pair on a haplotype counts for the place of the reference that
+  the haplotype lies on (src/haps.rs). A place that a haplotype gave is compared with the whole genome,
+  up to 20,000 copies of a minimizer, and needs 61-mers that nothing outside the regions has. CPU
+  about +50 % (`PJALIGN_HAPS=0`: filter only).
+- MAPQ of a mate: limited by the lead of its pair over the next pair that places this mate elsewhere
+  (`PJALIGN_MATE_CAP=0`: off). A mate kept its own high MAPQ although the pair as a whole fitted
+  another copy as well. For pairs with more than one difference to their place (with `--variants`:
+  any), a lead of one mismatch no longer reaches MAPQ 20 (`PJALIGN_MATE_DIV`, `PJALIGN_MATE_CLEAN`).
+- Both together, all reads of the regions, `--variants` with the alternate contigs of GRCh38 for chr6
+  and chr19 (59 contigs). The limits were chosen on the HG002 set, one person; a second genome is
+  still to be checked. None of the alternate contigs comes from HG002.
+
+  | set | version | correct, MAPQ >= 20 | confidently wrong | not aligned | from elsewhere, MAPQ >= 20 | < 20 |
+  |---|---|---|---|---|---|---|
+  | HG002, 1,247,376 reads | before | 1,218,383 | 3,047 | 3,624 | 0 | 71 |
+  | | now | 1,217,625 | 2,549 | 3,624 | 0 | 71 |
+  | | now, `--variants` | 1,220,288 | 1,923 | 952 | 0 | 112 |
+  | | minimap2 | 1,217,225 | 2,971 | 719 | 0 | 33 |
+  | hard set, 1,268,030 reads | before | 1,249,635 | 12 | 169 | 2 | |
+  | | now | 1,248,698 | 9 | 169 | 0 | 24 |
+  | | now, `--variants` | 1,247,501 | 9 | 146 | 0 | 36 |
+  | | minimap2 | 1,247,419 | 46 | 110 | 3 | 20 |
+
+  BRCA1/2 set unchanged (45,324 of 45,326 correct with MAPQ >= 20). Of the 3,086 confidently wrong
+  reads of HG002 before this change (`--variants` for the filter only), about 2,500 fit the wrong place
+  of this reference better than the true one, about 480 differ only in the position of an indel in a
+  short repeat, and 104 fitted the true place as well or better.
 - Whole-genome check gives MAPQ back: a proper pair without 31-mers that only the targets have got
   MAPQ 0, also when the look at the whole genome showed its place ahead of every other. Such a pair
   now keeps the MAPQ of its scores when it leads the best place outside the targets by 20 points

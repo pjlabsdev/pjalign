@@ -10,7 +10,7 @@ pjalign map [options] REF.fa R1.fastq.gz R2.fastq.gz
 |---|---|
 | `--regions FILE.bed` | targeted mode: align to these regions of REF (BED, 0-based); REF needs a `.fai` |
 | `--flank N` | bases added on both sides of each region (default 2000) |
-| `--variants FILE.fa` | targeted mode: other haplotypes of the regions, see below |
+| `--variants FILE.fa` | targeted mode: known haplotypes of the regions, see below |
 | `--panel` | panel mode: REF is a small FASTA of similar sequences; every pair is aligned |
 | `-o OUT.bam` / `-o OUT.sam` | output file; default SAM on standard output; BAM gets `OUT.bam.bai` |
 | `-t N` | threads (default all cores); the output is the same for every N |
@@ -25,8 +25,14 @@ pause and reading continues where it stopped (`PJALIGN_IO_RETRIES`, default 6).
 A read of an allele that differs much from the reference (HLA, KIR) has too few 31-mers of the regions
 and does not pass the read filter. `--variants` takes a FASTA with other haplotypes. Their stretches
 that belong to the regions are found by 31-mers, so names and coordinates do not matter, and the same
-file serves GRCh37 and GRCh38. Only the filter uses them: reads are aligned to REF. The first run reads
-REF once and caches the 31-mers as `REF.pjalign-kmers.variants`.
+file serves GRCh37 and GRCh38. The first run reads REF once and caches the 31-mers as
+`REF.pjalign-kmers.variants`.
+
+The haplotypes also decide between the copies of a gene. A read of another allele often fits a
+different copy of the reference better than its own locus. With `--variants` a pair with differences to
+the regions is compared with the haplotypes, and the score it reaches there counts for the place of REF
+that the haplotype lies on. The records are always alignments to REF, with its coordinates. This takes
+about half as much CPU time again. `PJALIGN_HAPS=0` uses the file for the read filter only.
 
 The alternate contigs of GRCh38 hold seven more MHC and many KIR haplotypes:
 
