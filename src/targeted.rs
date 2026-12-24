@@ -349,6 +349,31 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
     Ok(Scan { unique, complete, decoys })
 }
 
+/// the variants of the targets prepared for the alignment, from REF.<cache_suffix>.haplotypes when that
+/// file was made from the same variants, targets and reference
+fn haplotypes(reference: &str, fasta: &str, targets: &[Target], unique: &AHashSet<u64>, cache_suffix: &str) -> io::Result<crate::haps::Parts> {
+    use crate::haps::{checksum, Parts};
+    let mut key = checksum(&std::fs::read(fasta).map_err(|e| io::Error::new(e.kind(), format!("PA-E001 {fasta}: {e}")))?, 0);
+    for t in targets {
+        key = checksum(&t.seq, checksum(format!("{}:{}", t.chrom, t.start).as_bytes(), key));
+    }
+    key = checksum(&unique.iter().fold(0u64, |a, k| a.wrapping_add(k.wrapping_mul(0x9E37_79B9_7F4A_7C15))).to_le_bytes(), key);
+    key = checksum(&std::fs::read(format!("{reference}.fai")).unwrap_or_default(), key);
+    let cache = format!("{reference}.{cache_suffix}.haplotypes");
+    if let Some(p) = Parts::load(&cache, key) {
+        return Ok(p);
+    }
+    let (pieces, kmers) = variant_kmers(reference, fasta, targets, unique, cache_suffix)?;
+    let seqs: Vec<Vec<u8>> = targets.iter().map(|t| t.seq.clone()).collect();
+    let mut p = Parts::build(&pieces, &seqs);
+    p.kmers = kmers.into_iter().collect();
+    p.kmers.sort_unstable();
+    if p.save(&cache, key).is_err() {
+        eprintln!("pjalign: could not write {cache} (continuing)");
+    }
+    Ok(p)
+}
+
 /// Known variants of the targets (other haplotypes of the MHC or the KIR genes, for example the
 /// alternate contigs of GRCh38) for the read filter: a read of an allele that differs much from the
 /// reference has none of the 31-mers of the targets. Returns the stretches that belong to the targets
@@ -1276,13 +1301,14 @@ impl Panel {
             let g = crate::genome::Genome::load(reference)?;
             let _ = crate::genome::G.set(g);
         }
-        let (var_seqs, var_kmers) = match variants {
-            Some(f) => variant_kmers(reference, f, &tg, &scan.unique, cache_suffix)?,
+        let var = match variants {
+            Some(f) => {
+                let v = haplotypes(reference, f, &tg, &scan.unique, cache_suffix)?;
+                eprintln!("pjalign: variants of the targets: {} stretches ({} kb), {} 31-mers that the reference lacks", v.given.0, v.given.1 / 1000, v.kmers.len());
+                v
+            }
             None => Default::default(),
         };
-        if variants.is_some() {
-            eprintln!("pjalign: variants of the targets: {} stretches ({} kb), {} 31-mers that the reference lacks", var_seqs.len(), var_seqs.iter().map(|s| s.len()).sum::<usize>() / 1000, var_kmers.len());
-        }
         let decoy_bp: usize = decoy_seqs.iter().map(|d| d.1.len()).sum();
         eprintln!("pjalign: {} targets, {} unique 31-mers, {} decoy loci ({} kb) ({:.0} s)", tg.len(), scan.unique.len(), decoy_seqs.len(), decoy_bp / 1000, t0.elapsed().as_secs_f64());
         let n_targets = tg.len();
@@ -1321,11 +1347,11 @@ impl Panel {
         if *COMPLETE {
             screen.extend(scan.complete);
         }
-        screen.extend(&var_kmers);
+        screen.extend(&var.kmers);
         let pbits = if *U61 && ELSEWHERE.get().is_some() {
             let v = zeroed_huge_atomic(1 << 24);
             // only the targets: a read from a decoy has 61-mers that only the panel has as well
-            idx.seqs[..n_targets].par_iter().chain(&var_seqs).for_each(|sq| {
+            idx.seqs[..n_targets].par_iter().chain(&var.seqs).chain(&var.rest).for_each(|sq| {
                 long_kmers(sq, *EK, |_, k| {
                     for i in pbit_hashes(k) {
                         v[i >> 6].fetch_or(1 << (i & 63), std::sync::atomic::Ordering::Relaxed);
@@ -1338,7 +1364,7 @@ impl Panel {
         };
         let mut ubits = ubits_of(&screen, if pbits.is_empty() { &[] } else { &idx.seqs[..n_targets] });
         // the quick look (SCREEN_SKIP) asks for any 31-mer of the targets: those of the variants count
-        for &k in &var_kmers {
+        for &k in &var.kmers {
             let (w, _, t) = uword(k);
             ubits[w] |= t;
         }
@@ -1355,7 +1381,7 @@ impl Panel {
         } else {
             vec![]
         };
-        let haps = (!var_seqs.is_empty() && !crate::switch("PJALIGN_HAPS", "").is_ok_and(|v| v == "0")).then(|| crate::haps::Haps::build(&var_seqs, &idx.seqs[..n_targets]));
+        let haps = (var.given.0 > 0 && !crate::switch("PJALIGN_HAPS", "").is_ok_and(|v| v == "0")).then(|| crate::haps::Haps::new(var));
         if let Some(h) = &haps {
             let (n, b) = h.size();
             eprintln!("pjalign: haplotypes: {n} stretches ({} kb) ({:.0} s)", b / 1000, t0.elapsed().as_secs_f64());

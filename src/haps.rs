@@ -26,6 +26,7 @@ const SAME: i64 = 5000;
 /// places this far below the best score of the read are left as they are
 const REACH: i32 = 60;
 
+#[derive(PartialEq, Debug)]
 struct Lift {
     target: usize,
     /// collinear places that haplotype and target share: haplotype, target
@@ -167,9 +168,133 @@ fn place(p: &[u8], once: &AHashMap<u64, (u32, u32, bool)>) -> Option<(Lift, Vec<
     Some((Lift { target: target as usize, anchors: a }, p))
 }
 
-impl Haps {
+/// what is worked out from the haplotypes and the targets alone: kept in a file next to the reference
+#[derive(Default, PartialEq, Debug)]
+pub struct Parts {
+    /// the haplotypes: how many stretches, how many bases
+    pub given: (usize, usize),
+    /// 31-mers of the haplotypes that the reference lacks (`variant_kmers`)
+    pub kmers: Vec<u64>,
+    /// sequence of the haplotypes that has no place on the targets
+    pub rest: Vec<Vec<u8>>,
+    /// stretches that differ from the targets, with flanks
+    pub seqs: Vec<Vec<u8>>,
+    from: Vec<(usize, u32)>,
+    lifts: Vec<Lift>,
+}
+
+/// fixed 64-bit checksum (the same on every machine and in every version)
+pub fn checksum(b: &[u8], h: u64) -> u64 {
+    let mut h = h ^ b.len() as u64;
+    let mut words = b.chunks_exact(8);
+    let mut add = |w: u64| {
+        h = (h.rotate_left(23) ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 32;
+    };
+    words.by_ref().for_each(|w| add(u64::from_le_bytes(w.try_into().unwrap())));
+    let mut last = [0u8; 8];
+    last[..words.remainder().len()].copy_from_slice(words.remainder());
+    add(u64::from_le_bytes(last));
+    h
+}
+
+/// changes with the format of the file and with everything `Parts::build` and `variant_kmers` do
+const FORMAT: u64 = u64::from_le_bytes(*b"pjhaps01");
+
+impl Parts {
+    /// file: format, key, length and checksum of the rest, then the parts
+    pub fn save(&self, path: &str, key: u64) -> std::io::Result<()> {
+        let mut o: Vec<u8> = vec![];
+        let num = |o: &mut Vec<u8>, n: usize| o.extend((n as u64).to_le_bytes());
+        num(&mut o, self.given.0);
+        num(&mut o, self.given.1);
+        num(&mut o, self.kmers.len());
+        self.kmers.iter().for_each(|k| o.extend(k.to_le_bytes()));
+        for v in [&self.rest, &self.seqs] {
+            num(&mut o, v.len());
+            for s in v {
+                num(&mut o, s.len());
+                o.extend(s);
+            }
+        }
+        for &(l, b) in &self.from {
+            num(&mut o, l);
+            num(&mut o, b as usize);
+        }
+        num(&mut o, self.lifts.len());
+        for l in &self.lifts {
+            num(&mut o, l.target);
+            num(&mut o, l.anchors.len());
+            for a in &l.anchors {
+                o.extend(a.0.to_le_bytes());
+                o.extend(a.1.to_le_bytes());
+            }
+        }
+        let head = [FORMAT, key, o.len() as u64, checksum(&o, 0)];
+        // under another name first: a second run never reads half a file
+        let tmp = format!("{path}.{}.tmp", std::process::id());
+        let write = || {
+            let mut f = std::fs::File::create(&tmp)?;
+            for h in head {
+                std::io::Write::write_all(&mut f, &h.to_le_bytes())?;
+            }
+            std::io::Write::write_all(&mut f, &o)?;
+            drop(f);
+            std::fs::rename(&tmp, path)
+        };
+        write().inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    }
+
+    /// None: no file, one of other haplotypes or targets, or a damaged one
+    pub fn load(path: &str, key: u64) -> Option<Parts> {
+        let all = std::fs::read(path).ok()?;
+        let word = |i: usize| all.get(8 * i..8 * i + 8).map(|w| u64::from_le_bytes(w.try_into().unwrap()));
+        if (word(0)?, word(1)?) != (FORMAT, key) {
+            return None;
+        }
+        let b = all.get(32..)?;
+        if (b.len() as u64, checksum(b, 0)) != (word(2)?, word(3)?) {
+            return None;
+        }
+        let mut at = 0usize;
+        let mut take = |n: usize| {
+            let s = b.get(at..at.checked_add(n)?)?;
+            at += n;
+            Some(s)
+        };
+        fn u(b: &[u8]) -> usize {
+            u64::from_le_bytes(b.try_into().unwrap()) as usize
+        }
+        let given = (u(take(8)?), u(take(8)?));
+        let n = u(take(8)?);
+        let kmers = take(n.checked_mul(8)?)?.chunks_exact(8).map(|k| u(k) as u64).collect();
+        let mut lists = [vec![], vec![]];
+        for v in &mut lists {
+            for _ in 0..u(take(8)?) {
+                let n = u(take(8)?);
+                v.push(take(n)?.to_vec());
+            }
+        }
+        let [rest, seqs] = lists;
+        let mut from = vec![];
+        for _ in 0..seqs.len() {
+            from.push((u(take(8)?), u(take(8)?) as u32));
+        }
+        let mut lifts = vec![];
+        for _ in 0..u(take(8)?) {
+            let target = u(take(8)?);
+            let n = u(take(8)?);
+            let half = |a: &[u8]| u32::from_le_bytes(a.try_into().unwrap());
+            let anchors = take(n.checked_mul(8)?)?.chunks_exact(8).map(|a| (half(&a[..4]), half(&a[4..]))).collect();
+            lifts.push(Lift { target, anchors });
+        }
+        Some(Parts { given, kmers, rest, seqs, from, lifts })
+    }
+
     /// `pieces`: haplotypes of the targets, `targets`: their sequences in the reference
-    pub fn build(pieces: &[Vec<u8>], targets: &[Vec<u8>]) -> Haps {
+    pub fn build(pieces: &[Vec<u8>], targets: &[Vec<u8>]) -> Parts {
         // places of the 31-mers that the targets have once
         let once = || {
             let mut once: AHashMap<u64, (u32, u32, bool)> = AHashMap::new();
@@ -201,7 +326,8 @@ impl Haps {
         let (once, mut seen) = rayon::join(once, seen);
         let placed: Vec<Option<(Lift, Vec<u8>)>> = pieces.par_iter().map(|p| place(p, &once)).collect();
         drop(once);
-        let (mut names, mut seqs, mut from, mut lifts) = (vec![], vec![], vec![], vec![]);
+        let mut rest: Vec<Vec<u8>> = pieces.iter().zip(&placed).filter(|x| x.1.is_none()).map(|x| x.0.clone()).collect();
+        let (mut seqs, mut from, mut lifts) = (vec![], vec![], vec![]);
         // one haplotype after the other: which of them brings a stretch depends on the order
         for (lift, p) in placed.into_iter().flatten() {
             let target = lift.target as u32;
@@ -231,13 +357,33 @@ impl Haps {
                     _ => runs.push((b, e)),
                 }
             }
+            let mut off: Vec<(usize, usize)> = vec![];
+            for i in (0..hashes.len()).filter(|&i| lift.at(i as u32).is_none()) {
+                match off.last_mut() {
+                    Some(r) if i <= r.1 => r.1 = i + D,
+                    _ => off.push((i, i + D)),
+                }
+            }
+            rest.extend(off.into_iter().map(|(b, e)| p[b..e].to_vec()));
             for (b, e) in runs {
-                names.push(format!("hap{}:{b}", lifts.len()));
                 seqs.push(p[b..e].to_vec());
                 from.push((lifts.len(), b as u32));
             }
             lifts.push(lift);
         }
+        Parts { given: (pieces.len(), pieces.iter().map(|p| p.len()).sum()), kmers: vec![], rest, seqs, from, lifts }
+    }
+}
+
+impl Haps {
+    #[cfg(test)]
+    fn build(pieces: &[Vec<u8>], targets: &[Vec<u8>]) -> Haps {
+        Haps::new(Parts::build(pieces, targets))
+    }
+
+    pub fn new(parts: Parts) -> Haps {
+        let Parts { seqs, from, lifts, .. } = parts;
+        let names = from.iter().map(|(l, b)| format!("hap{l}:{b}")).collect();
         let opts = aln::Opts { win: 11, chain_ratio: num("PJALIGN_HAPS_RATIO", 0.8), max_occ: num("PJALIGN_HAPS_OCC", 50.0) as usize, max_align: num("PJALIGN_HAPS_ALIGN", 12.0) as usize, memo: false, ..aln::Opts::sr() };
         Haps { idx: aln::Index::new(names, seqs, opts), from, lifts }
     }
@@ -388,5 +534,43 @@ mod tests {
             top.sort();
             assert_eq!(top, places);
         }
+    }
+
+    #[test]
+    fn parts_are_the_same_from_the_file() {
+        let mut x = 5u64;
+        let mut dna = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    b"ACGT"[(x >> 33) as usize & 3]
+                })
+                .collect()
+        };
+        let t = dna(6000);
+        let mut h = t.clone();
+        for i in (3000..3400).step_by(40) {
+            h[i] = if h[i] == b'A' { b'C' } else { b'A' };
+        }
+        // a haplotype of the target, and one that has no place on it
+        let mut parts = Parts::build(&[h, dna(700)], &[t]);
+        parts.kmers = vec![3, u64::MAX, 7];
+        assert!(!parts.seqs.is_empty() && parts.rest.len() == 1 && parts.given == (2, 6700));
+        let path = std::env::temp_dir().join(format!("pjalign-haps-{}", std::process::id())).to_string_lossy().into_owned();
+        parts.save(&path, 9).unwrap();
+        assert_eq!(Parts::load(&path, 9), Some(parts));
+        // other haplotypes, a changed base, a cut file
+        assert_eq!(Parts::load(&path, 8), None);
+        let mut b = std::fs::read(&path).unwrap();
+        b[200] ^= 1;
+        std::fs::write(&path, &b).unwrap();
+        assert_eq!(Parts::load(&path, 9), None);
+        b[200] ^= 1;
+        b.pop();
+        std::fs::write(&path, &b).unwrap();
+        assert_eq!(Parts::load(&path, 9), None);
+        std::fs::write(&path, &b[..20]).unwrap();
+        assert_eq!(Parts::load(&path, 9), None);
+        std::fs::remove_file(&path).unwrap();
     }
 }

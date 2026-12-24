@@ -26,7 +26,9 @@ A read of an allele that differs much from the reference (HLA, KIR) has too few 
 and does not pass the read filter. `--variants` takes a FASTA (plain or gzip) with other haplotypes. Their stretches
 that belong to the regions are found by 31-mers, so names and coordinates do not matter, and the same
 file serves GRCh37 and GRCh38. The first run reads REF once and caches the 31-mers as
-`REF.pjalign-kmers.variants`.
+`REF.pjalign-kmers.variants`. The prepared haplotypes are kept in `REF.pjalign-kmers.haplotypes` (96 MB for
+the example below with ten people; made anew when the variants, the regions or the reference change), so
+that only the first run with a file prepares them.
 
 The haplotypes also decide between the copies of a gene. A read of another allele often fits a
 different copy of the reference better than its own locus. With `--variants` a pair with differences to
