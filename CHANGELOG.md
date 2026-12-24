@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A pair that fits a place outside the targets better as a whole is no longer always left out. If one
+  mate clearly belongs to the targets, it is kept alone: its partner then lies in a sequence that the
+  reference lacks, such as an inserted repeat. The mate needs two thirds of the full score, 20 61-mers of
+  the targets alone and a lead of 40 over its places outside (`PJALIGN_G_ALONE`, 40, 0: off;
+  `PJALIGN_G_ALONE_MIN`, 100; `PJALIGN_G_ALONE61`, 20). `PJALIGN_G_ALONE_MQ=0` gives it MAPQ 0.
+
+  | set | not aligned | correct, MAPQ >= 20 | confidently wrong |
+  |---|---|---|---|
+  | HG002, `--variants` | 950 -> 919 | +26 | 1,485 |
+  | HG002 | 3,624 -> 3,591 | +33 | 2,546 |
+  | CHM13, `--variants` | 971 -> 942 | +28 | 1,458 |
+  | CHM13 | 5,121 -> 5,075 | +46 | 3,109 |
+
+  No new confidently wrong read and none from elsewhere on any set; the hard set (`--variants`) is
+  unchanged. Half of the full score is enough for 22 more HG002 reads, but on CHM13 it adds two
+  confidently wrong ones.
 - `--variants`: the larger lead for a place that only the haplotypes prefer is now also asked for when
   the targets themselves fit the pair equally well elsewhere, or up to 10 points worse
   (`PJALIGN_HAPS_NEAR`, 11; 0: only better, as before). Set on HG002, checked on CHM13:
