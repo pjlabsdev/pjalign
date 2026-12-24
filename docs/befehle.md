@@ -23,7 +23,7 @@ pause and reading continues where it stopped (`PJALIGN_IO_RETRIES`, default 6).
 ### Known variants of the regions
 
 A read of an allele that differs much from the reference (HLA, KIR) has too few 31-mers of the regions
-and does not pass the read filter. `--variants` takes a FASTA with other haplotypes. Their stretches
+and does not pass the read filter. `--variants` takes a FASTA (plain or gzip) with other haplotypes. Their stretches
 that belong to the regions are found by 31-mers, so names and coordinates do not matter, and the same
 file serves GRCh37 and GRCh38. The first run reads REF once and caches the 31-mers as
 `REF.pjalign-kmers.variants`.
@@ -41,6 +41,20 @@ curl -s https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.1
   | gzip -dc | awk '/^>/{p=($1~/^>chr(6|19)_.*_alt/)} p' > variants.fa
 pjalign map --regions regions.bed --variants variants.fa REF.fa R1.fastq.gz R2.fastq.gz -o out.bam
 ```
+
+They hold nothing for LPA and few haplotypes of HLA-DRB. The assemblies of the Human Pangenome Reference
+Consortium (https://humanpangenome.org/data-use/: public domain, an acknowledgement is expected) fill the
+gap. [validation/haplotypes_hprc.tsv](../validation/haplotypes_hprc.tsv) lists the stretches of ten people
+for MHC, LPA, KIR and BRCA1/2 (0-based start); each is one line of
+
+```
+B=https://s3-us-west-2.amazonaws.com/human-pangenomics/working/HPRC
+samtools faidx $B/$sample/assemblies/release2/${sample}_${haplotype}_hprc_r2_v1.0.1.fa.gz "$contig:$((start+1))-$end" >> variants.fa
+```
+
+Together with the alternate contigs they leave a third fewer confidently wrong reads on HG002 than the
+alternate contigs alone. They take about 80 s more CPU time and about 30 s more to start (4 threads);
+26 people instead of ten gave no further gain.
 
 ## pjalign index
 

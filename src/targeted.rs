@@ -355,7 +355,10 @@ pub fn scan_reference(reference: &str, targets: &[Target], cache_suffix: &str) -
 /// and their 31-mers that the reference has nowhere.
 pub fn variant_kmers(reference: &str, fasta: &str, targets: &[Target], unique: &AHashSet<u64>, cache_suffix: &str) -> io::Result<(Vec<Vec<u8>>, AHashSet<u64>)> {
     let mut seqs: Vec<Vec<u8>> = vec![];
-    for line in BufReader::with_capacity(1 << 22, std::fs::File::open(fasta).map_err(|e| io::Error::new(e.kind(), format!("PA-E001 {fasta}: {e}")))?).lines() {
+    let mut file = BufReader::with_capacity(1 << 22, std::fs::File::open(fasta).map_err(|e| io::Error::new(e.kind(), format!("PA-E001 {fasta}: {e}")))?);
+    let gz = file.fill_buf()?.starts_with(&[0x1f, 0x8b]);
+    let text: Box<dyn BufRead> = if gz { Box::new(BufReader::with_capacity(1 << 20, flate2::bufread::MultiGzDecoder::new(file))) } else { Box::new(file) };
+    for line in text.lines() {
         let line = line?;
         if line.starts_with('>') {
             seqs.push(vec![]);
