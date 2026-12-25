@@ -397,7 +397,7 @@ impl Haps {
     pub fn raise(&self, idx: &aln::Index, q: &[u8], hits: &mut Vec<aln::Hit>) {
         let full = q.len() as i32 * idx.opts.sc.a;
         let mut up: Vec<(usize, i32, f32)> = vec![];
-        let on = self.idx.map(q);
+        let on = aln::with_ends_kept(|| self.idx.map(q));
         let best = hits.first().map_or(full / 2 + REACH, |h| h.score).max(on.first().map_or(0, |h| h.score));
         let floor = best - REACH;
         for h in on {
