@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The haplotype file of the measurements (alternate contigs and ten people) can be downloaded: release
+  `haplotypes-1`.
 - `--variants`: the prepared haplotypes are kept in `REF.pjalign-kmers.haplotypes`, with a checksum of the
   variants, the regions and the reference. Start with the alternate contigs and the ten people from the
   second run on 40 -> 4 s, HG002 set (0.62 million pairs, 4 threads) 174 -> 139 s; output byte-identical.
