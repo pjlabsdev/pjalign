@@ -1674,7 +1674,38 @@ thread_local! {
 /// against a panel rarely repeat an alignment, so the panel mode turns it off (hashing costs more)
 pub static DP_SMALL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+thread_local! {
+    /// extensions of the current read (see `with_ends_kept`): read part, stretch, result
+    #[allow(clippy::type_complexity)]
+    static ENDS: std::cell::RefCell<Option<Vec<(Vec<u8>, Vec<u8>, DpOut)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// runs f with the extensions kept: haplotypes of one place that differ on one side of a read's
+/// anchors share the stretch on the other side, which is then extended once
+pub fn with_ends_kept<T>(f: impl FnOnce() -> T) -> T {
+    ENDS.set(Some(vec![]));
+    let v = f();
+    ENDS.set(None);
+    v
+}
+
 pub fn dp(q: &[u8], r: &[u8], sc: &Score, ext: bool) -> DpOut {
+    if !ext || q.len() < 8 {
+        return dp_kept(q, r, sc, ext);
+    }
+    let known = ENDS.with_borrow(|m| m.as_ref().map(|m| m.iter().find(|x| x.1 == r && x.0 == q).map(|x| x.2.clone())));
+    match known {
+        None => dp_kept(q, r, sc, ext),
+        Some(Some(v)) => v,
+        Some(None) => {
+            let v = dp_kept(q, r, sc, ext);
+            ENDS.with_borrow_mut(|m| m.iter_mut().for_each(|m| m.push((q.to_vec(), r.to_vec(), v.clone()))));
+            v
+        }
+    }
+}
+
+fn dp_kept(q: &[u8], r: &[u8], sc: &Score, ext: bool) -> DpOut {
     let cells = q.len() * r.len();
     if cells < 1000 || (cells < 200_000 && !DP_SMALL_ON.load(std::sync::atomic::Ordering::Relaxed)) {
         return dp_raw(q, r, sc, ext);

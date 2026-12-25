@@ -1762,17 +1762,17 @@ impl Panel {
         // score of a pair of places; a mate without a place is rescued next to the other one
         type Pl = Option<(bool, i64)>;
         let memo: std::cell::RefCell<Vec<((usize, bool, i64), (i32, Pl))>> = std::cell::RefCell::new(vec![]);
-        let memo_at: std::cell::RefCell<Vec<((usize, bool, i64), i32)>> = std::cell::RefCell::new(vec![]);
+        let memo_at: std::cell::RefCell<AHashMap<(usize, bool, i64), i32>> = std::cell::RefCell::new(AHashMap::new());
         let pair_full = |a: Pl, b: Pl| -> (i32, i64, Pl, Pl) {
             let one = |k: usize, me: Pl, other: Pl| -> (i32, Pl) {
                 match (me, other) {
                     (Some((rev, d)), _) => {
                         let key = (k, rev, d);
-                        if let Some(&(_, v)) = memo_at.borrow().iter().find(|m| m.0 == key) {
+                        if let Some(&v) = memo_at.borrow().get(&key) {
                             return (v, me);
                         }
                         let v = g.score_at(q[k].0, q[k].1, rev, d, sc);
-                        memo_at.borrow_mut().push((key, v));
+                        memo_at.borrow_mut().insert(key, v);
                         (v, me)
                     }
                     // the mate lies downstream of a forward partner, upstream of a reverse one
@@ -1953,6 +1953,23 @@ impl Panel {
             cands.retain(|c| c.0 >= if *it.next().unwrap() { ti_ } else { to_ });
         }
         cands.sort_by(|u, v| v.0.cmp(&u.0));
+        // the places of all candidates that the loop below looks at, scored side by side
+        for k in 0..2 {
+            let (mut n_in, mut n_out) = (0, 0);
+            let mut at: Vec<(bool, i64)> = vec![];
+            for &(_, a, b) in cands.iter() {
+                let n = if ins_of(a, b) { &mut n_in } else { &mut n_out };
+                if *n >= cap {
+                    continue;
+                }
+                *n += 1;
+                at.extend([a, b][k].map(|p| (p.rev, p.d)).filter(|p| !memo_at.borrow().contains_key(&(k, p.0, p.1))));
+            }
+            at.sort_unstable();
+            at.dedup();
+            let s = g.scores_at(q[k].0, q[k].1, &at, sc);
+            memo_at.borrow_mut().extend(at.iter().zip(s).map(|(p, s)| ((k, p.0, p.1), s)));
+        }
         let (mut n_in, mut n_out) = (0, 0);
         for &(_, a, b) in cands.iter() {
             let ins = ins_of(a, b);

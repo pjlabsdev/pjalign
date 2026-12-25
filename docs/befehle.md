@@ -34,7 +34,7 @@ The haplotypes also decide between the copies of a gene. A read of another allel
 different copy of the reference better than its own locus. With `--variants` a pair with differences to
 the regions is compared with the haplotypes, and the score it reaches there counts for the place of REF
 that the haplotype lies on. The records are always alignments to REF, with its coordinates. This takes
-60 to 80 % more CPU time and about 8 s more to start (4 threads). `PJALIGN_HAPS=0` uses the file for the read filter only.
+40 to 90 % more CPU time, depending on the reads (4 threads, haplotypes of ten people). `PJALIGN_HAPS=0` uses the file for the read filter only.
 
 A ready file (44 MB) with the alternate contigs of GRCh38 and the haplotypes of ten people for MHC, LPA,
 KIR and BRCA1/2 is in the release [haplotypes-1](https://github.com/pjlabsdev/pjalign/releases/tag/haplotypes-1):

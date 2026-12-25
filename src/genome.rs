@@ -494,8 +494,46 @@ pub fn places(a: &mut [u64]) -> Vec<Place> {
     out
 }
 
+/// sorts anchors by strand and diagonal (the order of the query positions within one diagonal does not
+/// matter for the places): 33 bits in three passes of 11
+fn sort_by_d(a: &mut [u64]) {
+    if a.len() < 256 {
+        a.sort_unstable();
+        return;
+    }
+    // the strand moved down next to the diagonal, which has 32 bits
+    let key = |x: u64| ((x >> 10) & 0xffff_ffff) | (x >> 63) << 32;
+    if a.iter().any(|&x| (x << 1) >> 43 != 0) {
+        a.sort_unstable();
+        return;
+    }
+    let mut n = [[0u32; 2048]; 3];
+    for &x in a.iter() {
+        let k = key(x);
+        for (p, n) in n.iter_mut().enumerate() {
+            n[(k >> (11 * p)) as usize & 2047] += 1;
+        }
+    }
+    let mut b = vec![0u64; a.len()];
+    let mut pass = |from: &[u64], to: &mut [u64], p: usize| {
+        let mut at = 0;
+        for c in n[p].iter_mut() {
+            at += std::mem::replace(c, at);
+        }
+        for &x in from {
+            let c = &mut n[p][(key(x) >> (11 * p)) as usize & 2047];
+            to[*c as usize] = x;
+            *c += 1;
+        }
+    };
+    pass(a, &mut b, 0);
+    pass(&b, a, 1);
+    pass(a, &mut b, 2);
+    a.copy_from_slice(&b);
+}
+
 fn places_unsorted(a: &mut [u64]) -> Vec<Place> {
-    a.sort_unstable();
+    sort_by_d(a);
     let rev = |x: u64| x >> 63 != 0;
     let dg = |x: u64| ((x >> 10) & ((1u64 << 53) - 1)) as i64 - DOFF;
     let mut out: Vec<Place> = vec![];
@@ -655,6 +693,153 @@ pub fn band_score_inner(q: &[u8], r: &[u8], off: i64, w: i64, sc: &aln::Score) -
     best as i32
 }
 
+/// places scored side by side by `band_lanes`
+const LANES: usize = 16;
+type Lane = [i16; LANES];
+
+/// band_score_inner for up to LANES pairs of equally long sequences at once: q and r hold one row per
+/// position, one column per pair (r without N); r is long enough for the whole band
+fn band_lanes(q: &[Lane], r: &[Lane], off: usize, w: usize, sc: &aln::Score) -> Lane {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2
+        return unsafe { band_lanes_avx2(q, r, off, w, sc) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    return band_lanes_neon(q, r, off, w, sc);
+    #[cfg(not(target_arch = "aarch64"))]
+    band_lanes_in(q, r, off, w, sc)
+}
+
+/// band_lanes_in written with NEON instructions, which every 64-bit ARM processor has: the lanes in two halves
+#[cfg(target_arch = "aarch64")]
+fn band_lanes_neon(q: &[Lane], r: &[Lane], off: usize, w: usize, sc: &aln::Score) -> Lane {
+    use std::arch::aarch64::*;
+    let wd = 2 * w + 1;
+    let mut out = [0i16; LANES];
+    for half in 0..2 {
+        // SAFETY: NEON is part of the target; loads and stores stay inside the 16 values of a Lane
+        unsafe {
+            let load = |x: &Lane| vld1q_s16(x.as_ptr().add(8 * half));
+            let zero = vdupq_n_s16(0);
+            let neg = vdupq_n_s16(-16384);
+            let (oe, e) = (vdupq_n_s16((sc.q + sc.e) as i16), vdupq_n_s16(sc.e as i16));
+            let (sa, sb) = (vdupq_n_s16(sc.a as i16), vdupq_n_s16(-sc.b as i16));
+            let (n, one) = (vdupq_n_s16(b'N' as i16), vdupq_n_s16(-1));
+            let mut h = [zero; 64];
+            let mut f = [neg; 64];
+            let mut best = zero;
+            for (i, qi) in q.iter().enumerate() {
+                let qi = load(qi);
+                let rr = &r[i + off - w..][..wd];
+                let is_n = vceqq_s16(qi, n);
+                let (hit, miss) = (vbslq_s16(is_n, one, sa), vbslq_s16(is_n, one, sb));
+                let (mut ev, mut hl) = (neg, zero);
+                for t in 0..wd {
+                    let s = vbslq_s16(vceqq_s16(qi, load(&rr[t])), hit, miss);
+                    let fv = vmaxq_s16(vsubq_s16(h[t + 1], oe), vsubq_s16(f[t + 1], e));
+                    ev = vmaxq_s16(vsubq_s16(hl, oe), vsubq_s16(ev, e));
+                    let gap = vmaxq_s16(vmaxq_s16(ev, fv), zero);
+                    hl = vmaxq_s16(vaddq_s16(h[t], s), gap);
+                    best = vmaxq_s16(best, hl);
+                    h[t] = hl;
+                    f[t] = fv;
+                }
+            }
+            vst1q_s16(out.as_mut_ptr().add(8 * half), best);
+        }
+    }
+    out
+}
+
+/// band_lanes_in written with AVX2 instructions (the compiler shuffles the lanes of the portable
+/// version back and forth between vectors)
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn band_lanes_avx2(q: &[Lane], r: &[Lane], off: usize, w: usize, sc: &aln::Score) -> Lane {
+    use std::arch::x86_64::*;
+    let wd = 2 * w + 1;
+    let zero = _mm256_setzero_si256();
+    let neg = _mm256_set1_epi16(-16384);
+    let (oe, e) = (_mm256_set1_epi16((sc.q + sc.e) as i16), _mm256_set1_epi16(sc.e as i16));
+    let (sa, sb) = (_mm256_set1_epi16(sc.a as i16), _mm256_set1_epi16(-sc.b as i16));
+    let (n, one) = (_mm256_set1_epi16(b'N' as i16), _mm256_set1_epi16(-1));
+    // SAFETY: a Lane is 32 bytes, the load needs no alignment
+    let load = |x: &Lane| unsafe { _mm256_loadu_si256(x.as_ptr().cast()) };
+    let mut h = [zero; 64];
+    let mut f = [neg; 64];
+    let mut best = zero;
+    for (i, qi) in q.iter().enumerate() {
+        let qi = load(qi);
+        let rr = &r[i + off - w..][..wd];
+        let is_n = _mm256_cmpeq_epi16(qi, n);
+        let (hit, miss) = (_mm256_blendv_epi8(sa, one, is_n), _mm256_blendv_epi8(sb, one, is_n));
+        let (mut ev, mut hl) = (neg, zero);
+        for t in 0..wd {
+            let s = _mm256_blendv_epi8(miss, hit, _mm256_cmpeq_epi16(qi, load(&rr[t])));
+            let fv = _mm256_max_epi16(_mm256_sub_epi16(h[t + 1], oe), _mm256_sub_epi16(f[t + 1], e));
+            ev = _mm256_max_epi16(_mm256_sub_epi16(hl, oe), _mm256_sub_epi16(ev, e));
+            let gap = _mm256_max_epi16(_mm256_max_epi16(ev, fv), zero);
+            hl = _mm256_max_epi16(_mm256_add_epi16(h[t], s), gap);
+            best = _mm256_max_epi16(best, hl);
+            h[t] = hl;
+            f[t] = fv;
+        }
+    }
+    let mut out = [0i16; LANES];
+    // SAFETY: out is 32 bytes, the store needs no alignment
+    unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast(), best) };
+    out
+}
+
+/// one step on all lanes of the portable version: a single operation per loop, which the compiler turns into one vector
+/// instruction (a loop with the whole recursion stays scalar)
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[inline(always)]
+fn lanes(a: &Lane, b: &Lane, f: impl Fn(i16, i16) -> i16) -> Lane {
+    let mut o = [0; LANES];
+    for l in 0..LANES {
+        o[l] = f(a[l], b[l]);
+    }
+    o
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[inline(always)]
+fn band_lanes_in(q: &[Lane], r: &[Lane], off: usize, w: usize, sc: &aln::Score) -> Lane {
+    const NEG: i16 = -16384;
+    let wd = 2 * w + 1;
+    let (oe, e) = ([(sc.q + sc.e) as i16; LANES], [sc.e as i16; LANES]);
+    let (sa, sb) = (sc.a as i16, -sc.b as i16);
+    let max = |a: &Lane, b: &Lane| lanes(a, b, |x, y| if x > y { x } else { y });
+    let sub = |a: &Lane, b: &Lane| lanes(a, b, |x, y| x.wrapping_sub(y));
+    let add = |a: &Lane, b: &Lane| lanes(a, b, |x, y| x.wrapping_add(y));
+    let zero = [0i16; LANES];
+    // H and F of the previous row, overwritten from left to right
+    let mut h = [[0i16; LANES]; 64];
+    let mut f = [[NEG; LANES]; 64];
+    let mut best = zero;
+    for (i, qi) in q.iter().enumerate() {
+        let rr = &r[i + off - w..][..wd];
+        // score of a match and of a mismatch in this row (an N scores -1 against any base)
+        let hit = lanes(qi, qi, |x, _| if x == b'N' as i16 { -1 } else { sa });
+        let miss = lanes(qi, qi, |x, _| if x == b'N' as i16 { -1 } else { sb });
+        let gain = sub(&hit, &miss);
+        let (mut ev, mut hl) = ([NEG; LANES], zero);
+        for t in 0..wd {
+            let eq = lanes(qi, &rr[t], |x, y| if x == y { -1 } else { 0 });
+            let s = add(&miss, &lanes(&eq, &gain, |x, y| x & y));
+            let fv = max(&sub(&h[t + 1], &oe), &sub(&f[t + 1], &e));
+            ev = max(&sub(&hl, &oe), &sub(&ev, &e));
+            hl = max(&max(&add(&h[t], &s), &fv), &max(&ev, &zero));
+            best = max(&best, &hl);
+            h[t] = hl;
+            f[t] = fv;
+        }
+    }
+    best
+}
+
 static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FAST", "").map_or(true, |v| v != "0"));
 
 /// scale of the quality-aware score (one point of the plain score)
@@ -727,6 +912,50 @@ impl Genome {
         let x = self.score_at_in(q, qrc, rev, d, sc);
         prof_add(0, t);
         x
+    }
+    /// score_at for many places of one mate at once (same scores)
+    pub fn scores_at(&self, q: &[u8], qrc: &[u8], at: &[(bool, i64)], sc: &aln::Score) -> Vec<i32> {
+        let n = q.len() as i64;
+        let w = *BAND_W;
+        let lanes = *FAST && !*BAND_OLD && 2 * w + 1 < 64 && (1..4000).contains(&n);
+        let mut out = vec![0; at.len()];
+        // places whose band lies inside the contig go side by side, the others one by one
+        let mut side: Vec<usize> = Vec::with_capacity(at.len());
+        for (i, &(rev, d)) in at.iter().enumerate() {
+            let c = self.contig_of(d.max(0) as u64);
+            let (cs, ce) = (self.starts[c] as i64, (self.starts[c] + self.lens[c]) as i64);
+            if lanes && d - PAD >= cs && d + n + PAD <= ce {
+                side.push(i);
+            } else {
+                out[i] = self.score_at(q, qrc, rev, d, sc);
+            }
+        }
+        let mut ql = vec![[0i16; LANES]; q.len()];
+        let mut rl = vec![[0i16; LANES]; q.len() + 2 * PAD as usize];
+        for some in side.chunks(LANES) {
+            // a few leftover places cost less one by one
+            if some.len() < 3 {
+                for &i in some {
+                    out[i] = self.score_at(q, qrc, at[i].0, at[i].1, sc);
+                }
+                continue;
+            }
+            for (l, &i) in some.iter().enumerate() {
+                let (rev, d) = at[i];
+                for (row, &b) in ql.iter_mut().zip(if rev { qrc } else { q }) {
+                    row[l] = b as i16;
+                }
+                let a = (d - PAD) as u64;
+                for (g, row) in (a..).zip(rl.iter_mut()) {
+                    row[l] = b"ACGT"[((self.seq[(g >> 5) as usize] >> ((g & 31) * 2)) & 3) as usize] as i16;
+                }
+            }
+            let s = band_lanes(&ql, &rl, PAD as usize, w as usize, sc);
+            for (l, &i) in some.iter().enumerate() {
+                out[i] = s[l] as i32;
+            }
+        }
+        out
     }
     fn score_at_in(&self, q: &[u8], qrc: &[u8], rev: bool, d: i64, sc: &aln::Score) -> i32 {
         let qq = if rev { qrc } else { q };
@@ -921,6 +1150,24 @@ mod tests {
     }
 
     #[test]
+    fn anchors_in_order_of_strand_and_diagonal() {
+        let mut x = 5u64;
+        let mut next = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x >> 20
+        };
+        for n in [3, 300, 5000] {
+            let mut a: Vec<u64> = (0..n).map(|_| pack(next() % 2 == 1, (next() % 3_200_000_000) as i64 - 150, (next() % 150) as u32)).collect();
+            let mut b = a.clone();
+            b.sort_unstable();
+            sort_by_d(&mut a);
+            assert!(a.iter().zip(&b).all(|(x, y)| x >> 10 == y >> 10));
+            a.sort_unstable();
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
     fn band_score_fast_agrees_where_it_answers() {
         let sc = aln::Opts::sr().sc;
         let r = rnd(400, 7);
@@ -942,6 +1189,15 @@ mod tests {
                 hits += 1;
             }
             assert_eq!(band_score_inner(&q, &r, off, 12, &sc), band_score(&q, &r, off, 12, &sc));
+            // side by side: every lane another place, one read with an N
+            if k % 11 == 0 {
+                q[40] = b'N';
+            }
+            let ql: Vec<Lane> = q.iter().map(|&b| [b as i16; LANES]).collect();
+            let rl: Vec<Lane> = (0..q.len() + 48).map(|i| std::array::from_fn(|l| r[70 + 2 * l + i] as i16)).collect();
+            let want: Lane = std::array::from_fn(|l| band_score(&q, &r, 70 + 2 * l as i64 + 24, 12, &sc) as i16);
+            assert_eq!(band_lanes(&ql, &rl, 24, 12, &sc), want);
+            assert_eq!(band_lanes_in(&ql, &rl, 24, 12, &sc), want);
         }
         // a tandem repeat: the shifted diagonal matches better
         let rep: Vec<u8> = b"ACGTTGCA".iter().cycle().take(300).copied().collect();

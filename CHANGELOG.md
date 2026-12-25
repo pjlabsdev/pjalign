@@ -2,11 +2,23 @@
 
 ## Unreleased
 
+- Less CPU time, output byte-identical on all sets below and on the BRCA1/2 set. Places in the whole genome
+  are scored 16 at a time (AVX2, NEON, or portable code), their anchors are sorted by radix, and read ends
+  that several haplotypes share are extended once. CPU seconds (user, 4 threads, one run each on a cloud
+  machine whose times vary by 10 % and more):
+
+  | set | with `--variants` (ten people) | without |
+  |---|---|---|
+  | HG002 | 559 -> 511 | 298 -> 274 |
+  | CHM13 | 546 -> 481 | 321 -> 290 |
+  | hard set | 380 -> 344 | 281 -> 248 |
+
+  With the ten people `--variants` takes 39 to 87 % more CPU time than without, depending on the set.
 - The haplotype file of the measurements (alternate contigs and ten people) can be downloaded: release
   `haplotypes-1`.
 - `--variants`: the prepared haplotypes are kept in `REF.pjalign-kmers.haplotypes`, with a checksum of the
   variants, the regions and the reference. Start with the alternate contigs and the ten people from the
-  second run on 40 -> 4 s, HG002 set (0.62 million pairs, 4 threads) 174 -> 139 s; output byte-identical.
+  second run on 40 -> 4 s, HG002 set (10.6 million pairs, 4 threads) 174 -> 139 s; output byte-identical.
 - A read in a tandem repeat often fits as well some copies of the unit further. The lead over the best
   such place, with both ends more than 20 bases off and at most 600 bases away, now limits the MAPQ
   (`PJALIGN_SHIFT_DIV`: scores per 6 of MAPQ, 8 with `--variants`, 4 without; 0: off). Counted by both ends,
