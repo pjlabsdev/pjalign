@@ -36,7 +36,16 @@ the regions is compared with the haplotypes, and the score it reaches there coun
 that the haplotype lies on. The records are always alignments to REF, with its coordinates. This takes
 60 to 80 % more CPU time and about 8 s more to start (4 threads). `PJALIGN_HAPS=0` uses the file for the read filter only.
 
-The alternate contigs of GRCh38 hold seven more MHC and many KIR haplotypes:
+A ready file (44 MB) with the alternate contigs of GRCh38 and the haplotypes of ten people for MHC, LPA,
+KIR and BRCA1/2 is in the release [haplotypes-1](https://github.com/pjlabsdev/pjalign/releases/tag/haplotypes-1):
+
+```
+curl -fLO https://github.com/pjlabsdev/pjalign/releases/download/haplotypes-1/varianten-hprc10.fa.gz
+# sha256 60ff20dde1a27d9a5db3a0bec9f92df663bda4bda0714f87d002b7d06e9795f2
+pjalign map --regions regions.bed --variants varianten-hprc10.fa.gz REF.fa R1.fastq.gz R2.fastq.gz -o out.bam
+```
+
+To build one yourself: the alternate contigs of GRCh38 hold seven more MHC and many KIR haplotypes:
 
 ```
 curl -s https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/000/001/405/GCA_000001405.15_GRCh38/seqs_for_alignment_pipelines.ucsc_ids/GCA_000001405.15_GRCh38_full_analysis_set.fna.gz \
@@ -55,7 +64,7 @@ samtools faidx $B/$sample/assemblies/release2/${sample}_${haplotype}_hprc_r2_v1.
 ```
 
 Together with the alternate contigs they leave a third fewer confidently wrong reads on HG002 than the
-alternate contigs alone. They take about 80 s more CPU time and about 30 s more to start (4 threads);
+alternate contigs alone. They take about 80 s more CPU time and about 30 s more on the first start (4 threads);
 26 people instead of ten gave no further gain.
 
 ## pjalign index
