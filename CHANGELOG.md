@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A read stays sure although its mate is not aligned, or by less than half, when it has 20 61-mers of its
+  own that nothing outside the targets has (`PJALIGN_SOLO61`): the mate can lie in a sequence that the
+  reference lacks. The score that the haplotypes add no longer counts in the lead over places outside the
+  targets (`PJALIGN_G_LEAD_RAISE`), as haplotypes are known for the targets alone. Pairs with 61 or fewer
+  such 61-mers are compared with the whole genome (`PJALIGN_G_FEW61` 30 -> 62, `PJALIGN_HAPS_CHECK`
+  61 -> 62). Counted by both ends, the hard set by the start:
+
+  | set | | correct, MAPQ >= 20 | confidently wrong | from elsewhere, MAPQ >= 20 |
+  |---|---|---|---|---|
+  | HG002 | `--variants` | 1,221,304 -> 1,221,225 | 305 -> 301 | 0 |
+  | | without | 1,218,138 -> 1,218,554 | 1,704 -> 1,709 | 0 |
+  | CHM13 | `--variants` | 1,217,769 -> 1,217,902 | 292 -> 288 | 6 -> 0 |
+  | | without | 1,212,402 -> 1,212,830 | 2,249 -> 2,254 | 4 -> 0 |
+  | hard set | `--variants` | 1,245,261 -> 1,245,235 | 2 | 0 |
+  | | without | 1,248,448 -> 1,248,430 | 7 | 0 |
+
+  Without `--variants` 7 (HG002) and 6 (CHM13) more reads are not aligned. BRCA1/2 set: same counts. Reads
+  of six GIAB genomes at BRCA1/2: 3,337 of 327,531 newly sure, all at the place BWA gives them. CPU time
+  (quarter of the HG002 set, best of 3): +3 % with `--variants`, +20 % without.
 - Less CPU time, output byte-identical on all sets below and on the BRCA1/2 set. Places in the whole genome
   are scored 16 at a time (AVX2, NEON, or portable code), their anchors are sorted by radix, and read ends
   that several haplotypes share are extended once. CPU seconds (user, 4 threads, one run each on a cloud

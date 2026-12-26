@@ -887,6 +887,13 @@ static SHIFT_MQ: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::sw
 const SHIFT_MIN: i64 = 20;
 const SHIFT_REACH: i64 = 600;
 static G_LEAD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LEAD", "").map_or(true, |v| v != "0"));
+/// 61-mers of its own (nothing outside the targets has them) with which a read stays sure though its mate
+/// is not aligned, or by less than half: the mate can lie in a sequence that the reference lacks (0 = never)
+static SOLO61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_SOLO61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+/// share (per cent) of the score that the haplotypes add to the pair's place which does not count in the
+/// lead over places outside the targets: haplotypes are known for the targets alone, so a read of a copy
+/// outside that carries another allele gets no such help at its own place
+static G_LEAD_RAISE: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LEAD_RAISE", "").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
 /// scores per 6.02 of MAPQ (as MATE_DIV) for a pair whose place only the haplotypes prefer
 static HAPS_DIV: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_DIV", "").ok().and_then(|v| v.parse().ok()).unwrap_or(14.0));
 /// a place that only the haplotypes prefer: the targets themselves fit the pair at another place
@@ -900,7 +907,7 @@ static HAPS_GONE61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate
 /// copy limit of the genome's minimizers for such a pair
 static HAPS_GOCC: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_GOCC", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20000));
 /// such a pair with fewer 61-mers of the targets alone is compared with the whole genome
-static HAPS_CHECK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_CHECK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(61));
+static HAPS_CHECK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_CHECK", "").ok().and_then(|v| v.parse().ok()).unwrap_or(62));
 /// such a pair with fewer gets MAPQ 0
 static HAPS_FEW61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_HAPS_FEW61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
 static MQ_DEBUG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("PJALIGN_MQ_DEBUG").is_ok());
@@ -940,7 +947,9 @@ static G_LIFT: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::swi
 /// the same for a pair with 61-mers of places outside the targets (10 gave two confident errors on a
 /// second simulated set, 20 none)
 static G_LIFT61: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_LIFT61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
-static G_FEW61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FEW61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(30));
+/// a pair with a difference and fewer 61-mers of the targets alone is compared with the whole genome: one
+/// base that sets the targets apart from a copy outside is in 61 of them
+static G_FEW61: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_FEW61", "").ok().and_then(|v| v.parse().ok()).unwrap_or(62));
 static G_PLACES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_PLACES", "").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX));
 static G_CANDS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_CANDS", "").ok().and_then(|v| v.parse().ok()).unwrap_or(128));
 static G_IN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::switch("PJALIGN_G_IN", "").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
@@ -1640,9 +1649,12 @@ impl Panel {
                     }
                     raised = n < *HAPS_CHECK;
                 }
-                for (h, own, mate, mate_partial, mate_unaligned) in [(&mut h1, q1, q2, p2, u2), (&mut h2, q2, q1, p1, u1)] {
+                for (h, own, mate, mate_partial, mate_unaligned, f) in [(&mut h1, q1, q2, p2, u2, x), (&mut h2, q2, q1, p1, u1, y)] {
                     let by_pair = *PAIR_UNIQ && proper && mate && !mate_partial;
-                    if (!own && !by_pair) || mate_unaligned {
+                    // a mate in a sequence that the reference lacks does not make a read unsure that has
+                    // enough 61-mers of its own
+                    let solo = || *SOLO61 > 0 && ELSEWHERE.get().is_some() && self.count_unique61(&f.seq, *SOLO61) >= *SOLO61;
+                    if (!own && !by_pair) || (mate_unaligned && !solo()) {
                         h.iter_mut().for_each(|z| z.mapq = 0);
                     }
                 }
@@ -1662,6 +1674,7 @@ impl Panel {
                 }
                 G_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let tc = std::time::Instant::now();
+                let raise = p1.map_or(0, |z| z.raise) + p2.map_or(0, |z| z.raise);
                 let p_nm = p1.map_or(0, |z| z.nm as usize) + p2.map_or(0, |z| z.nm as usize);
                 let place = self.better_elsewhere(g, x, y, p1, p2);
                 if G_STRICT.get() > 0 {
@@ -1689,6 +1702,7 @@ impl Panel {
                 if *G_LEAD && lead < i32::MAX && !tied {
                     let nm = p_nm;
                     let div = if nm <= MATE_CLEAN.unwrap_or(self.haps.is_none() as usize) { 2.0 } else { *MATE_DIV };
+                    let lead = lead - raise * *G_LEAD_RAISE / 100;
                     let cap = (6.02 * lead.max(0) as f64 / div + 0.499).min(60.0) as u8;
                     h1.iter_mut().chain(h2.iter_mut()).for_each(|z| z.mapq = z.mapq.min(cap));
                 }

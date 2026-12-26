@@ -123,7 +123,7 @@ Each changed behaviour can be switched back; the old names from hla-wgs and brca
 | `PJALIGN_G_WIN=n` | places outside the targets per repeat mate whose partner is looked up in the insert window (500, 0 = off) |
 | `PJALIGN_G_TIE_K=n` | a pair tied between the targets and outside is left out when n (6) places outside tie (0 = off) |
 | `PJALIGN_G_CAP=n` | a pair that stays although a place outside the targets fits it as well, to within n (0) points, gets MAPQ 0 (-1 = off) |
-| `PJALIGN_G_FEW61=n` | confident pairs with a difference to the targets and fewer than n (30) 61-mers that only the targets have are checked against the whole genome too (0 = off) |
+| `PJALIGN_G_FEW61=n` | confident pairs with a difference to the targets and fewer than n (62) 61-mers that only the targets have are checked against the whole genome too (0 = off) |
 | `PJALIGN_G_LIFT=n` | a proper pair checked against the whole genome whose place beats every place outside the targets by at least n (20) points keeps the MAPQ of its scores, even without 31-mers of the targets alone (0 = off) |
 | `PJALIGN_G_LIFT61=n` | the same for a pair with 61-mers of places outside the targets (20) |
 | `PJALIGN_G_QUAL=s` | close calls: left out when the quality-aware score outside is more than s/16 points higher (16, -1 = off) |
